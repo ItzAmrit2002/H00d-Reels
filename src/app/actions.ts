@@ -1,0 +1,160 @@
+"use server";
+import Anthropic from "@anthropic-ai/sdk";
+import { revalidatePath } from "next/cache";
+import { rm } from "node:fs/promises";
+import { MODEL } from "@/lib/claude";
+import { encrypt } from "@/lib/crypto";
+import { currentUserId, db } from "@/lib/db";
+import { instagram, InstagramError } from "@/lib/instagram";
+import { MEDIA_DIR } from "@/lib/paths";
+import { youtubeId } from "@/lib/references";
+import * as studio from "@/lib/studio";
+import type { Places } from "@/lib/types";
+import { voiceProvider } from "@/lib/voice";
+import { YouTubeError } from "@/lib/youtube";
+import { disconnectYouTube, startSignIn } from "@/lib/youtube-account";
+
+export interface Result { error?: string; ok?: string; go?: string }
+
+async function attempt(f: (user: string) => Result | void | Promise<Result | void>): Promise<Result> {
+  try {
+    const r = await f(currentUserId());
+    revalidatePath("/", "layout");
+    return r ?? {};
+  } catch (e) {
+    if (e instanceof studio.UserError || e instanceof InstagramError || e instanceof YouTubeError) return { error: e.message };
+    console.error(e);
+    return { error: "Something went wrong. The details are in the terminal window." };
+  }
+}
+
+export const getIdeas = async () => attempt((u) => studio.requestConcepts(u));
+export const makeFromScript = async (input: Parameters<typeof studio.requestOwnScript>[1]) => attempt((u) => ({ go: `/reels/${studio.requestOwnScript(u, input)}` }));
+export const redrawCast = async (id: string, castId: string) => attempt((u) => studio.redrawCast(u, id, castId));
+export const retryReference = async (id: string) => attempt((u) => studio.retryReference(u, id));
+export const followReference = async (id: string | null) => attempt((u) => studio.followReference(u, id));
+export const deleteReference = async (id: string) => attempt((u) => studio.deleteReference(u, id));
+export const addYoutube = async (link: string, notes: string) => attempt((u) => {
+  const id = youtubeId(link.trim());
+  if (!id) throw new studio.UserError("Paste a link to one YouTube video or Short.");
+  studio.addReference(u, { title: "YouTube video", youtube_id: id, notes });
+});
+export const dismissIdea = async (id: string) => attempt((u) => studio.dismissConcept(u, id));
+export const makeReel = async (id: string) => attempt((u) => ({ go: `/reels/${studio.requestScript(u, id)}` }));
+export const addExample = async () => attempt((u) => ({ go: `/reels/${studio.createSample(u)}` }));
+export const retryScript = async (id: string) => attempt((u) => studio.retryScript(u, id));
+export const saveReel = async (id: string, input: Parameters<typeof studio.editReel>[2]) => attempt((u) => studio.editReel(u, id, input));
+export const rewrite = async (id: string, what: Parameters<typeof studio.requestRewrite>[2]) => attempt((u) => studio.requestRewrite(u, id, what));
+export const render = async (id: string) => attempt((u) => studio.requestRender(u, id));
+export const approve = async (id: string) => attempt((u) => studio.approve(u, id));
+export const schedule = async (id: string, time: string, to: Places) => attempt((u) => studio.schedule(u, id, time, {
+  instagram: to.instagram === "instagram" || to.instagram === "manual" ? to.instagram : null,
+  youtube: to.youtube === "public" || to.youtube === "unlisted" || to.youtube === "private" ? to.youtube : null, forKids: to.forKids === true,
+}));
+export const cancelReel = async (id: string) => attempt((u) => studio.cancelReel(u, id));
+export const cancelSchedule = async (id: string) => attempt((u) => studio.cancelSchedule(u, id));
+export const markPosted = async (id: string) => attempt((u) => studio.markPosted(u, id));
+export const deleteReel = async (id: string) => attempt((u) => { studio.deleteReel(u, id); return { go: "/" }; });
+
+export const chooseCharacter = async (id: string | null) => attempt((u) => studio.chooseCharacter(u, id));
+
+export async function makeCharacter(_: Result, form: FormData): Promise<Result> {
+  return attempt((u) => studio.requestCharacter(u, String(form.get("brief") ?? "")));
+}
+
+export async function saveProfile(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const text = (k: string, max = 500) => String(form.get(k) ?? "").trim().slice(0, max);
+    const number = (k: string, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number(form.get(k)) || lo)));
+    if (!text("niche")) throw new studio.UserError("Describe your niche.");
+    const voices = await voiceProvider.list();
+    if (!voices.some((v) => v.name === text("voice"))) throw new studio.UserError("Pick a voice from the list.");
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(text("post_time"))) throw new studio.UserError("Pick a posting time.");
+    try { new Intl.DateTimeFormat("en", { timeZone: text("timezone") }); } catch { throw new studio.UserError("Pick a timezone from the list."); }
+    db.prepare(`UPDATE profiles SET niche = ?, audience = ?, language = ?, tone = ?, humor = ?, visual_style = ?, exclusions = ?, length_seconds = ?, voice = ?, voice_rate = ?, music = ?, post_time = ? WHERE user_id = ?`)
+      .run(text("niche"), text("audience"), text("language", 60) || "English", text("tone"), text("humor", 60), text("visual_style"), text("exclusions", 2000),
+        number("length_seconds", 10, 90), text("voice"), number("voice_rate", 120, 320), form.get("music") ? 1 : 0, text("post_time"), u);
+    db.prepare("UPDATE users SET timezone = ? WHERE id = ?").run(text("timezone"), u);
+    return { ok: "Saved" };
+  });
+}
+
+export async function saveClaude(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const limit = Number(form.get("limit"));
+    if (!(limit >= 0 && limit <= 1000)) throw new studio.UserError("Set a monthly limit between $0 and $1,000.");
+    const key = String(form.get("key") ?? "").trim();
+    if (key) {
+      try {
+        await new Anthropic({ apiKey: key, maxRetries: 1, timeout: 15_000 }).models.retrieve(MODEL);
+      } catch (e) {
+        if (e instanceof Anthropic.AuthenticationError) throw new studio.UserError("Claude rejected this key. Copy it again from the Claude Console.");
+        if (e instanceof Anthropic.APIConnectionError) throw new studio.UserError("Couldn't reach Claude to check the key. Try again.");
+        throw new studio.UserError(`Claude couldn't confirm this key: ${(e as Error).message}`);
+      }
+      db.prepare("UPDATE users SET claude_key_enc = ? WHERE id = ?").run(encrypt(key), u);
+    }
+    db.prepare("UPDATE users SET monthly_limit_usd = ? WHERE id = ?").run(limit, u);
+    return { ok: key ? "Key checked and saved" : "Saved" };
+  });
+}
+
+export const removeClaudeKey = async () => attempt((u) => { db.prepare("UPDATE users SET claude_key_enc = NULL WHERE id = ?").run(u); });
+
+export async function connectInstagram(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const token = String(form.get("token") ?? "").trim(), wanted = String(form.get("account") ?? "").trim().replace(/^@/, "");
+    if (!token || /\s/.test(token)) throw new studio.UserError("Paste the token from Meta's Generate access tokens step.");
+    const api = instagram(token);
+    let account: { id: string; username: string } | undefined;
+    if (/^\d+$/.test(wanted)) account = await api.account(wanted);
+    else {
+      const all = await api.accounts();
+      if (!all.length) throw new studio.UserError("This token has no Instagram account attached. Generate it next to your account in Meta, or enter the account ID below.");
+      account = wanted ? all.find((a) => a.username.toLowerCase() === wanted.toLowerCase()) : all.length === 1 ? all[0] : undefined;
+      if (!account) throw new studio.UserError(`Enter which account to use: ${all.map((a) => a.username).join(", ")}.`);
+    }
+    await api.remainingQuota(account.id); // confirms the publishing permission before saving anything
+    db.prepare(`INSERT INTO instagram_accounts VALUES (?,?,?,?,'connected',NULL,?) ON CONFLICT (user_id) DO UPDATE SET
+      ig_user_id = excluded.ig_user_id, username = excluded.username, token_enc = excluded.token_enc, status = 'connected', last_error = NULL, checked_at = excluded.checked_at`)
+      .run(u, account.id, account.username, encrypt(token), Date.now());
+    return { ok: `Connected to @${account.username}` };
+  });
+}
+
+export const disconnectInstagram = async () => attempt((u) => {
+  if (db.prepare("SELECT 1 FROM schedules WHERE user_id = ? AND status = 'publishing' AND mode != 'youtube'").get(u)) throw new studio.UserError("A Reel is being posted right now. Try again in a minute.");
+  db.prepare("DELETE FROM instagram_accounts WHERE user_id = ?").run(u);
+  return { ok: "Disconnected. The saved token was deleted." };
+});
+
+/** Returns Google's sign-in page. Empty fields mean the client saved earlier. */
+export async function connectYouTube(_: Result, form: FormData): Promise<Result> {
+  return attempt((u) => {
+    const id = String(form.get("client") ?? "").trim(), secret = String(form.get("secret") ?? "").trim();
+    if (!id && !secret) return { go: startSignIn(u) };
+    if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) throw new studio.UserError("The client ID ends in .apps.googleusercontent.com. Copy it again from Google.");
+    if (!secret || /\s/.test(secret)) throw new studio.UserError("Paste the client secret that belongs to this client ID.");
+    return { go: startSignIn(u, { id, secret }) };
+  });
+}
+
+const GOOGLE_ACCESS = "You can also remove its access at myaccount.google.com/connections.";
+export const removeYouTube = async () => attempt(async (u) => {
+  if (db.prepare("SELECT 1 FROM schedules WHERE user_id = ? AND status = 'publishing' AND mode = 'youtube'").get(u)) throw new studio.UserError("A Short is being posted right now. Try again in a few minutes.");
+  if (!(await disconnectYouTube(u))) return { error: `Disconnected here, but Google couldn't be reached to confirm it. ${GOOGLE_ACCESS}` };
+});
+
+export const deleteEverything = async () => attempt(async (u) => {
+  if (db.prepare("SELECT 1 FROM jobs WHERE status IN ('queued','running')").get() || db.prepare("SELECT 1 FROM schedules WHERE status = 'publishing'").get()) {
+    throw new studio.UserError("Wait for the current step to finish first.");
+  }
+  await disconnectYouTube(u);
+  db.transaction(() => {
+    for (const t of ["schedules", "assets", "reels", "characters", "video_references", "concepts", "jobs", "usage_events", "instagram_accounts", "profiles"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(u);
+    db.prepare("DELETE FROM users WHERE id = ?").run(u);
+  })();
+  await rm(MEDIA_DIR, { recursive: true, force: true });
+  (await import("node:fs")).mkdirSync(MEDIA_DIR, { recursive: true, mode: 0o700 });
+  return { go: "/" };
+});
