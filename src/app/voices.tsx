@@ -21,7 +21,7 @@ function VoiceOptions({ voices }: { voices: Choice[] }) {
 }
 
 /** A voice menu with a sample to listen to, where ElevenLabs offers one. */
-export function VoiceSelect({ voices, value, saved, name, disabled, onChange }: { voices: Choice[]; value: string; /** Follows a voice that was changed elsewhere, such as by a new key. */ saved?: string; name?: string; disabled?: boolean; onChange?: (voice: string) => void }) {
+export function VoiceSelect({ voices, value, saved, name, disabled, auto, onChange }: { voices: Choice[]; value: string; /** Offers leaving the choice open, as an empty value. */ auto?: string; /** Follows a voice that was changed elsewhere, such as by a new key. */ saved?: string; name?: string; disabled?: boolean; onChange?: (voice: string) => void }) {
   const [now, setNow] = useState(value), [playing, setPlaying] = useState(false), [failed, setFailed] = useState(false), audio = useRef<HTMLAudioElement>(null), [was, setWas] = useState(saved);
   if (saved !== was) { setWas(saved); setNow(saved!); }
   const current = onChange ? value : now, sample = voices.find((v) => v.name === current)?.preview;
@@ -37,7 +37,7 @@ export function VoiceSelect({ voices, value, saved, name, disabled, onChange }: 
   };
   return (
     <div className="voice">
-      <label>Voice<select name={name} value={current} disabled={disabled} onChange={(e) => { stop(); setFailed(false); setNow(e.target.value); onChange?.(e.target.value); }}><VoiceOptions voices={voices} /></select></label>
+      <label>Voice<select name={name} value={current} disabled={disabled} onChange={(e) => { stop(); setFailed(false); setNow(e.target.value); onChange?.(e.target.value); }}>{auto && <option value="">{auto}</option>}<VoiceOptions voices={voices} /></select></label>
       {sample && <button type="button" onClick={listen}>{playing ? "Stop" : "Listen"}</button>}
       {failed && <p className="error" role="alert">The sample couldn&apos;t be played.</p>}
     </div>

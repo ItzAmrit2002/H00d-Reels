@@ -2,26 +2,28 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { revalidatePath } from "next/cache";
 import { rm } from "node:fs/promises";
-import { MODEL } from "@/lib/claude";
-import { cloudVoices, isCloud, voicesFor } from "@/lib/voice";
-import { readAccount, refreshVoices, speak } from "@/lib/elevenlabs";
+import { FIXES, improveScript, MODEL } from "@/lib/claude";
+import { spend } from "@/lib/budget";
+import { MAX_SCRIPT } from "@/lib/script";
+import { cloudId, cloudVoices, isCloud, voicesFor } from "@/lib/voice";
+import { creditsLeft, readAccount, refreshVoices, speak, VOICE_MODELS } from "@/lib/elevenlabs";
 import { ShownError } from "@/lib/errors";
 import { checkGoogleKey } from "@/lib/google";
 import { CLIPS, checkPrunaKey } from "@/lib/pruna";
-import { forgetKey, hasKey, saveKey, type Service } from "@/lib/services";
+import { forgetKey, getKey, hasKey, saveKey, type Service } from "@/lib/services";
 import { encrypt } from "@/lib/crypto";
 import { currentUserId, db } from "@/lib/db";
 import { instagram, InstagramError } from "@/lib/instagram";
 import { MEDIA_DIR } from "@/lib/paths";
 import { youtubeId } from "@/lib/references";
 import * as studio from "@/lib/studio";
-import type { Places } from "@/lib/types";
+import { DELIVERIES, type Delivery, type Places, type VoiceModel } from "@/lib/types";
 import { YouTubeError } from "@/lib/youtube";
 import { disconnectYouTube, startSignIn } from "@/lib/youtube-account";
 
 export interface Result { error?: string; ok?: string; go?: string }
 
-async function attempt(f: (user: string) => Result | void | Promise<Result | void>): Promise<Result> {
+async function attempt<T extends Result = Result>(f: (user: string) => T | void | Promise<T | void>): Promise<T | Result> {
   try {
     const r = await f(currentUserId());
     revalidatePath("/", "layout");
@@ -35,6 +37,25 @@ async function attempt(f: (user: string) => Result | void | Promise<Result | voi
 
 export const getIdeas = async () => attempt((u) => studio.requestConcepts(u));
 export const makeFromScript = async (input: Parameters<typeof studio.requestOwnScript>[1]) => attempt((u) => ({ go: `/reels/${studio.requestOwnScript(u, input)}` }));
+/** A changed script to compare with the user's own. */
+export const improve = async (script: string, fix: keyof typeof FIXES, wish: string, seconds: number) => attempt<Result & { script?: string; changes?: string }>((u) => {
+  if (!Object.hasOwn(FIXES, fix)) throw new studio.UserError("Pick one of the changes.");
+  if (fix === "other" && !wish.trim()) throw new studio.UserError("Say what should change.");
+  if (script.trim().length < 20 || script.length > MAX_SCRIPT) throw new studio.UserError("Paste your script first.");
+  return improveScript(studio.getProfile(u), script.trim(), fix, wish.trim().slice(0, 300), Math.min(180, Math.max(10, Math.round(seconds) || 30)));
+});
+/** One line in an ElevenLabs voice, with the settings the Reel would use. Costs credits like any recording. */
+export const hearLine = async (line: { voice: string; text: string; delivery: Delivery | null; model: VoiceModel; stability: number }) => attempt<Result & { audio?: string }>(async (u) => {
+  if (!cloudVoices(u).some((v) => v.name === line.voice)) throw new studio.UserError("Pick an ElevenLabs voice to hear this.");
+  if (!Object.hasOwn(VOICE_MODELS, line.model)) throw new studio.UserError("Pick a voice model from the list.");
+  const words = line.text.replace(/[[\]]/g, " ").trim().slice(0, 200), text = `${DELIVERIES.includes(line.delivery!) ? `[${line.delivery}] ` : ""}${words}`;
+  if (!words) throw new studio.UserError("There's no line to read yet.");
+  const left = creditsLeft(await refreshVoices(u));
+  if (left !== null && text.length > left) throw new studio.UserError("Your ElevenLabs credits are used up for this month.");
+  const { mp3 } = await speak(getKey(u, "elevenlabs"), cloudId(line.voice), text, 1000, { model: line.model, stability: Math.min(1, Math.max(0, Number(line.stability) || 0)) });
+  spend(u, "voice sample", line.model, 0, text.length);
+  return { audio: `data:audio/mpeg;base64,${mp3.toString("base64")}` };
+});
 export const redrawCast = async (id: string, castId: string) => attempt((u) => studio.redrawCast(u, id, castId));
 export const retryReference = async (id: string) => attempt((u) => studio.retryReference(u, id));
 export const followReference = async (id: string | null) => attempt((u) => studio.followReference(u, id));

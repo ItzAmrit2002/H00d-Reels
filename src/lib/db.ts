@@ -98,6 +98,8 @@ const ADDED = [
   ["scenes", "cast_id", "TEXT"], ["characters", "look", "TEXT"], ["reels", "reference", "TEXT"], ["reels", "left_out", "TEXT"],
   ["profiles", "picture_maker", "TEXT NOT NULL DEFAULT 'mac'"], ["profiles", "clips", "INTEGER NOT NULL DEFAULT 3"], ["profiles", "clip_quality", "TEXT NOT NULL DEFAULT 'standard'"],
   ["characters", "made_by", "TEXT"], ["scenes", "movement", "TEXT"], ["scenes", "animate", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "clip_file", "TEXT"], ["scenes", "clip_job", "TEXT"], ["scenes", "voice_take", "INTEGER NOT NULL DEFAULT 0"],
+  ["reels", "look", "TEXT"], ["reels", "voice_model", "TEXT NOT NULL DEFAULT 'eleven_v4'"], ["reels", "stability", "REAL NOT NULL DEFAULT 0.5"],
+  ["reels", "picture_maker", "TEXT"], ["reels", "clip_quality", "TEXT"], ["scenes", "delivery", "TEXT"],
   ["schedules", "title", "TEXT"], ["schedules", "visibility", "TEXT"], ["schedules", "for_kids", "INTEGER"],
 ] as const;
 
@@ -107,7 +109,11 @@ function open() {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
-  // Columns added after the first version. The app and the worker may both get here at once.
+  return db;
+}
+
+/** Columns added after the first version. The app and the worker may both get here at once. */
+function upgrade(db: Database.Database) {
   db.transaction(() => {
     for (const [table, column, type] of ADDED) {
       if (!(db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -117,7 +123,8 @@ function open() {
 }
 
 const store = globalThis as unknown as { __studioDb?: Database.Database };
-export const db = (store.__studioDb ??= open());
+// Upgraded on every load, because in development new code can meet a database that is already open.
+export const db = upgrade(store.__studioDb ??= open());
 
 export const newId = () => randomUUID();
 

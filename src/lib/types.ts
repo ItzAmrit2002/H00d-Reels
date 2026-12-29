@@ -2,6 +2,10 @@ export const LAYOUTS = ["character_big", "prop_big", "side_by_side", "character_
 export const MOTIONS = ["bounce", "shake", "zoom", "float", "spin_in", "slide"] as const;
 export const BACKGROUNDS = ["sunburst", "checker", "dots", "speed_lines", "grid", "waves"] as const;
 
+/** Ways to speak that Eleven v4 understands as a tag in front of the words. */
+export const DELIVERIES = ["excited", "curious", "sarcastic", "whispers", "shouting", "laughs", "sighs", "crying", "mischievously"] as const;
+
+export type Delivery = (typeof DELIVERIES)[number];
 export type Layout = (typeof LAYOUTS)[number];
 export type Motion = (typeof MOTIONS)[number];
 export type Background = (typeof BACKGROUNDS)[number];
@@ -14,6 +18,7 @@ export interface Profile {
   clips: number; clip_quality: ClipQuality;
 }
 export type ClipQuality = "standard" | "sharp" | "best";
+export type VoiceModel = "eleven_v4" | "eleven_v4_turbo";
 export interface Concept { id: string; user_id: string; title: string; hook: string; premise: string; status: string }
 export type ReelStatus = "draft" | "queued" | "rendering" | "ready" | "scheduled" | "publishing" | "published" | "failed";
 export interface Reel {
@@ -25,8 +30,32 @@ export interface Reel {
   style: "drawn" | "pictures"; character_id: string | null;
   /** The style taken from a reference video, copied here so later changes to the reference don't matter. */
   reference: string | null;
+  /** An art style chosen for this Reel. It comes before the one from the reference. */
+  look: string | null;
+  voice_model: VoiceModel;
+  /** How even the ElevenLabs voice sounds, from 0 (lively) to 1 (steady). */
+  stability: number;
+  /** Chosen for this Reel. Nothing means the usual one from Settings. */
+  picture_maker: "google" | "mac" | null; clip_quality: ClipQuality | null;
   /** Parts of the user's own script that aren't read aloud, as a JSON list. */
   left_out: string | null;
+}
+/** How often the picture changes in a Reel from the user's own script. */
+export type Pace = "calm" | "normal" | "fast";
+/** Where the feeling in the voice comes from: nowhere, the notes in the script, or Claude where the script has none. */
+export type Acting = "plain" | "cues" | "full";
+/** Everything the user can choose for a Reel from their own script. */
+export interface OwnScript {
+  script: string;
+  /** Corrections to what is read aloud, by the exact words. */
+  aloud: Record<string, boolean>;
+  /** One for each speaker. Empty fields are left to Claude. */
+  cast: { name: string; character: string | null; brief: string; voice: string }[];
+  reference: string; look: string; wishes: string; pace: Pace; labels: boolean;
+  acting: Acting; voice_model: VoiceModel; stability: number; voice_rate: number; music: boolean;
+  picture_maker: "google" | "mac" | null; clips: number; clip_quality: ClipQuality;
+  /** Start rendering as soon as the plan is ready. */
+  render: boolean;
 }
 /** Someone who speaks in a Reel made from the user's own script. */
 export interface CastMember { id: string; reel_id: string; position: number; name: string; character_id: string; voice: string }
@@ -51,10 +80,12 @@ export interface Scene {
   movement: string | null; animate: number; clip_file: string | null; clip_job: string | null;
   /** Counts up to get another reading of the same words. */
   voice_take: number;
+  /** How the words are spoken, for ElevenLabs voices. */
+  delivery: Delivery | null;
 }
 /** A scene before it's saved. */
-export type NewScene = Omit<Scene, "id" | "reel_id" | "position" | "picture_file" | "cast_id" | "movement" | "animate" | "clip_file" | "clip_job" | "voice_take">
-  & { cast_id?: string | null; movement?: string | null; animate?: number };
+export type NewScene = Omit<Scene, "id" | "reel_id" | "position" | "picture_file" | "cast_id" | "movement" | "animate" | "clip_file" | "clip_job" | "voice_take" | "delivery">
+  & { cast_id?: string | null; delivery?: Delivery | null; movement?: string | null; animate?: number };
 export type ScheduleStatus = "scheduled" | "publishing" | "published" | "due" | "posted_by_hand" | "failed" | "cancelled";
 export interface Schedule {
   id: string; user_id: string; reel_id: string; idempotency_key: string; mode: "instagram" | "manual" | "youtube"; render_file: string;

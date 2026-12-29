@@ -6,8 +6,8 @@ import { decrypt } from "./crypto";
 import { db } from "./db";
 import { ShownError } from "./errors";
 import { checkSvg } from "./svg";
-import { placePieces, splitScript } from "./script";
-import { BACKGROUNDS, LAYOUTS, MOTIONS, type CastMember, type Concept, type Profile, type Reel, type Scene, type VideoStyle } from "./types";
+import { MAX_CAST, MAX_SCRIPT, NARRATOR, placePieces, type Piece } from "./script";
+import { BACKGROUNDS, DELIVERIES, LAYOUTS, MOTIONS, type Acting, type CastMember, type Concept, type Pace, type Profile, type Reel, type Scene, type VideoStyle } from "./types";
 
 export const MODEL = process.env.CLAUDE_MODEL ?? "claude-opus-5-6";
 
@@ -162,58 +162,112 @@ export async function studyReference(p: Profile, study: { title: string | null; 
     ], "medium");
 }
 
-/** Casts and illustrates a script the user wrote. The spoken words come from the script itself, not from Claude. */
-export async function castScript(p: Profile, script: string, mine: string | null, voices: { name: string; locale: string; label?: string }[], style: VideoStyle | null) {
-  const pieces = splitScript(script);
-  const base = {
+const PACES: Record<Pace, string> = {
+  calm: "Divide it into calm scenes of two to four sentences each, 8 at most.",
+  normal: "Divide it into scenes, usually one or two sentences each, 12 at most.",
+  fast: "Divide it into quick scenes of one short sentence each, so the picture changes every two or three seconds. Use 16 scenes at most.",
+};
+/** A part of the cast the user already decided. */
+export interface Part { name: string; brief: string | null; voice: string | null }
+
+/** Casts and illustrates a script the user wrote. What is spoken, and by whom, is already decided, so Claude can't change it. */
+export async function castScript(p: Profile, pieces: Piece[], speakers: Part[], voices: { name: string; locale: string; label?: string }[], style: VideoStyle | null, want: { pace: Pace; acting: Acting; labels: boolean; look: string; wishes: string }) {
+  const many = speakers.length > MAX_CAST;
+  const out = await ask(p.user_id, "script", z.object({
     title: z.string().describe("short title, only shown inside the app"),
-    not_spoken: z.array(z.number().int()).describe("numbers of pieces that aren't read aloud: speaker names, stage directions, headings"),
     caption: z.string().describe("Instagram caption, one to three short sentences, no hashtags"), hashtags,
-  };
-  const scene = {
-    pieces: z.array(z.number().int()).describe("numbers of the pieces spoken in this scene, in order"),
-    on_screen_text: sceneFields.on_screen_text, layout: sceneFields.layout, motion: sceneFields.motion, picture: PictureScene.shape.picture,
-    movement: PictureScene.shape.movement, key_moment: PictureScene.shape.key_moment,
-  };
-  const write = <S extends z.ZodType>(schema: S, cast: string) => ask(p.user_id, "script", schema, RULES,
+    cast: z.array(z.object({
+      name: z.string().describe("the speaker's name, exactly as listed"),
+      also_plays: z.array(z.string()).describe("names of other listed speakers this character speaks for, usually none"),
+      brief: z.string().describe("what the character looks like, in 15 to 40 words"),
+      voice: z.string().describe("one name from the voice list, exactly as listed"),
+    })),
+    scenes: z.array(z.object({
+      pieces: z.array(z.number().int()).describe("numbers of the spoken pieces in this scene, in order"),
+      on_screen_text: sceneFields.on_screen_text, layout: sceneFields.layout, motion: sceneFields.motion, picture: PictureScene.shape.picture,
+      movement: PictureScene.shape.movement, key_moment: PictureScene.shape.key_moment,
+      delivery: z.enum(["none", ...DELIVERIES]).describe("how the words are spoken"),
+    })),
+  }), RULES,
     `<account>
-Visual style: ${p.visual_style}
+Visual style: ${want.look || p.visual_style}
 Never include or mention: ${p.exclusions || "nothing extra"}
 </account>
 ${styleText(style)}
-The creator wrote this script. Their words are read aloud exactly as written, so you decide how it looks, not what it says. It's split into numbered pieces:
+The creator wrote this script. Their words are read aloud exactly as written, so you decide how it looks, not what it says. It's split into numbered pieces. Each starts with who says it, or with "not read" for names, headings and notes:
 
 <script>
-${pieces.map((t, i) => `${i + 1}. ${t}`).join("\n")}
+${pieces.map((x, i) => `${i + 1}. [${x.kind === "spoken" ? x.speaker ?? NARRATOR : "not read"}] ${x.text}`).join("\n")}
 </script>
 
-Divide it into scenes, usually one or two sentences each, and start a new scene whenever the speaker changes. Use at most 12 scenes. Put every spoken piece in exactly one scene, keeping the order. List speaker names, stage directions and headings under not_spoken, and use them to decide who speaks and what is shown. Write on-screen text and the caption in the language of the script.
+${PACES[want.pace]} Start a new scene whenever the speaker changes. Put every spoken piece in exactly one scene, keeping the order. The pieces that aren't read are the creator's directions: follow what they say about pictures, places, sounds and mood, and if one gives text for the screen, use exactly that as on_screen_text. Write on-screen text and the caption in the language of the script.
+${want.acting === "full" ? "Set delivery where a feeling clearly makes the line better, in about a third of the scenes, and none everywhere else." : "Set delivery to none everywhere."}
+${want.wishes ? `The creator also asked for this, about the pictures and the plan: ${want.wishes}` : ""}
 
-${cast}
+These are the speakers:
+${speakers.map((s) => `- ${s.name}${s.brief ? `. Looks are fixed: ${s.brief}` : ""}${s.voice ? ". Voice is already chosen" : ""}`).join("\n")}
+
+${many ? `Create at most ${MAX_CAST} characters. Name each after the most important speaker it plays and list the others under also_plays, so that every speaker is covered.` : "Create one character for each speaker, and keep also_plays empty."} Only the speaker is on screen in a scene, so give each one a steady side of the frame. Repeat fixed looks as they are.
+Each new character is drawn once by an image model and then cut out, so describe only its looks: what it is, a strong main color that isn't light gray, its face, arms and legs, and one odd detail. Choose a simple solid shape with a large visible mouth, without wispy hair, see-through parts, writing or logos. The characters must be easy to tell apart. Design every one from scratch, even if the script names someone who already exists, and never describe a real person or a known character.
+Give each character a different voice that suits it and speaks the language of the script:
+${voices.map((v) => `${v.label ?? v.name} [${v.locale.replace("_ELEVEN", "")}]`).join("\n")}
 
 ${PICTURES}`, "high");
 
-  const out = mine
-    ? { ...(await write(z.object({ ...base, scenes: z.array(z.object(scene)) }), `One character speaks everything: ${mine}`)), cast: [] }
-    : await write(z.object({
-        ...base,
-        cast: z.array(z.object({
-          name: z.string().describe("short name, as the script calls them if it does"),
-          brief: z.string().describe("what the character looks like, in 15 to 40 words"),
-          voice: z.string().describe("one name from the voice list, exactly as listed"),
-        })),
-        scenes: z.array(z.object({ speaker: z.string().describe("the name of the cast member who speaks"), ...scene })),
-      }), `Create the cast from the script: one character for each speaker, 3 at most. If more people speak, let minor ones share a character. If nobody is named, create one narrator that fits the story. Only the speaker is on screen in a scene, so give each one a steady side of the frame.
-Each character is drawn once by an image model and then cut out, so describe only its looks: what it is, a strong main color that isn't light gray, its face, arms and legs, and one odd detail. Choose a simple solid shape with a large visible mouth, without wispy hair, see-through parts, writing or logos. The characters must be easy to tell apart. Design every one from scratch, even if the script names someone who already exists, and never describe a real person or a known character.
-Give each character a different voice that suits it and speaks the language of the script:
-${voices.map((v) => `${v.label ?? v.name} [${v.locale.replace("_ELEVEN", "")}]`).join("\n")}`);
+  const key = (n: string) => n.trim().toLowerCase();
+  // With few speakers, each one has a character of its own, whatever Claude made of it.
+  const cast = many ? out.cast.slice(0, MAX_CAST) : speakers.flatMap((s) => {
+    const c = out.cast.find((x) => key(x.name) === key(s.name)) ?? (speakers.length === 1 ? out.cast[0] : undefined);
+    return c ? [{ ...c, name: s.name, also_plays: [] }] : [];
+  });
+  if (!cast.length || !many && cast.length < speakers.length) throw new ContentError("Claude couldn't turn this script into scenes. Try again.");
+  const memberOf = (speaker: string | null) => {
+    const name = key(speaker ?? NARRATOR), at = cast.findIndex((c) => key(c.name) === name), also = cast.findIndex((c) => c.also_plays.some((n) => key(n) === name));
+    return at >= 0 ? at : Math.max(0, also);
+  };
+  const scenes = placePieces(pieces, out.scenes, memberOf).flatMap((b) => {
+    const s = out.scenes[b.scene];
+    if (!s) return [];
+    const delivery = want.acting === "plain" ? null : b.cue ?? (want.acting === "full" && s.delivery !== "none" ? s.delivery : null);
+    return [{ ...fromPicture({ narration: b.narration, on_screen_text: want.labels && !b.extra ? s.on_screen_text : "", layout: s.layout, motion: s.motion, picture: s.picture, movement: s.movement, key_moment: s.key_moment && !b.extra }), delivery, member: b.member }];
+  });
+  if (!scenes.length) throw new ContentError("Claude couldn't turn this script into scenes. Try again.");
+  assertAllowed(p, JSON.stringify([out.title, out.caption, out.hashtags, cast, out.scenes]));
+  return {
+    title: out.title, caption: out.caption, hashtags: out.hashtags, scenes,
+    // What the user decided wins, for the character's own name first and then for anyone else it plays.
+    cast: cast.map((c) => {
+      const plays = [c.name, ...c.also_plays].map((n) => speakers.findIndex((s) => key(s.name) === key(n))).filter((i) => i >= 0);
+      return { name: speakers[plays[0]]?.name ?? c.name, brief: c.brief, voice: c.voice, plays };
+    }),
+  };
+}
 
-  const placed = placePieces(pieces, out.scenes, out.not_spoken);
-  const scenes = out.scenes.map((s, i) => ({ ...fromPicture({ narration: placed.narration[i], on_screen_text: s.on_screen_text, layout: s.layout, motion: s.motion, picture: s.picture, movement: s.movement, key_moment: s.key_moment }), speaker: "speaker" in s ? s.speaker as string : null }))
-    .filter((s) => s.narration);
-  if (!scenes.length || (!mine && !out.cast.length)) throw new ContentError("Claude couldn't turn this script into scenes. Try again.");
-  assertAllowed(p, JSON.stringify([out.title, out.caption, out.hashtags, out.cast, out.scenes]));
-  return { title: out.title, caption: out.caption, hashtags: out.hashtags, cast: out.cast.slice(0, 3), scenes, leftOut: placed.leftOut };
+export const FIXES = {
+  shorten: "Shorten it so that it can be read aloud in about {seconds} seconds, which is about {words} spoken words. Keep the strongest points, the order and the ending.",
+  opening: "Rewrite only the opening, so that the first spoken line stops someone scrolling within two seconds. Leave everything after it as it is.",
+  spelling: "Correct spelling, grammar and punctuation only. Don't change the wording, style or order.",
+  acting: "Leave every word as it is, and add acting notes in square brackets in front of lines where a feeling helps, in about a third of the lines.",
+  dialogue: "Turn it into a lively dialogue between two speakers with short names that fit the topic, keeping all the facts.",
+  other: "",
+} as const;
+/** Suggests a changed script. The user compares it and decides; nothing is replaced here. */
+export async function improveScript(p: Profile, script: string, fix: keyof typeof FIXES, wish: string, seconds: number) {
+  const out = await ask(p.user_id, "script help", z.object({
+    script: z.string().describe("the complete changed script"), changes: z.string().describe("what you changed, in one short plain sentence"),
+  }), RULES, `The creator wrote this script for a short video:
+
+<script>
+${script}
+</script>
+
+${FIXES[fix].replace("{seconds}", String(seconds)).replace("{words}", String(Math.round((seconds / 60) * p.voice_rate * 0.82)))}
+${wish ? `The creator asked for: ${wish}` : ""}
+
+Keep the language, and keep facts as they are. Never include or mention: ${p.exclusions || "nothing extra"}. Keep the script's format: a speaker's name and a colon before their lines, headings and notes in square brackets. Notes about how a line is spoken use one of these words: ${DELIVERIES.map((d) => `[${d}]`).join(" ")}. Stay under ${MAX_SCRIPT - 200} characters.`, "medium");
+  if (out.script.trim().length < 20 || out.script.length > MAX_SCRIPT) throw new ContentError("Claude's version was too long or empty. Try again.");
+  assertAllowed(p, out.script);
+  return { script: out.script.trim(), changes: out.changes };
 }
 
 export async function writeConcepts(p: Profile, avoid: string[], style: VideoStyle | null) {

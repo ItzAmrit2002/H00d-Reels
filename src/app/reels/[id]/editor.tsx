@@ -6,12 +6,13 @@ import { dropDraft, getDraft, keepDraft, useHasDraft } from "@/app/drafts";
 import { Icon } from "@/app/icons";
 import { Act, useAction } from "@/app/ui";
 import { VoiceSelect } from "@/app/voices";
-import type { Places } from "@/lib/types";
+import { FEELINGS, VoiceQuality } from "@/app/sound";
+import type { Delivery, Places, VoiceModel } from "@/lib/types";
 
 interface Props {
-  reel: { id: string; title: string; caption: string; hashtags: string; voice: string; stored_voice: string; voice_rate: number; music: boolean; character: string; character_svg: string | null; character_picture: string | null; pictures: boolean };
+  reel: { id: string; title: string; caption: string; hashtags: string; voice: string; stored_voice: string; voice_rate: number; voice_model: VoiceModel; stability: number; music: boolean; character: string; character_svg: string | null; character_picture: string | null; pictures: boolean };
   cast: { id: string; name: string; brief: string; voice: string; picture: string | null }[];
-  scenes: { id: string; who: string | null; narration: string; on_screen_text: string; prop: string; svg: string | null; picture: string | null; color: string; animate: boolean; clip: boolean; spoken: boolean }[];
+  scenes: { id: string; who: string | null; narration: string; on_screen_text: string; prop: string; svg: string | null; picture: string | null; color: string; animate: boolean; delivery: Delivery | null; clip: boolean; spoken: boolean }[];
   voices: { name: string; locale: string; label?: string; preview?: string | null }[];
   /** Dollars per second of AI video, or nothing if Pruna isn't connected. */
   clipCost: number | null;
@@ -26,7 +27,7 @@ const Drawing = ({ svg, picture, alt, color }: { svg: string | null; picture?: s
   picture ? <img className="photo" src={picture} alt={alt} /> : svg ? <img src={`data:image/svg+xml,${encodeURIComponent(svg)}`} alt={alt} style={{ background: color }} /> : <span className="undrawn" style={{ background: color }}><b>Made when you render</b></span>;
 
 export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled, needsRender }: Props) {
-  const saved = { title: reel.title, caption: reel.caption, hashtags: reel.hashtags, voice: reel.voice, voice_rate: reel.voice_rate, music: reel.music, scenes: scenes.map(({ id, narration, on_screen_text, animate }) => ({ id, narration, on_screen_text, animate })), cast: cast.map(({ id, brief, voice }) => ({ id, brief, voice })) };
+  const saved = { title: reel.title, caption: reel.caption, hashtags: reel.hashtags, voice: reel.voice, voice_rate: reel.voice_rate, voice_model: reel.voice_model, stability: reel.stability, music: reel.music, scenes: scenes.map(({ id, narration, on_screen_text, animate, delivery }) => ({ id, narration, on_screen_text, animate, delivery })), cast: cast.map(({ id, brief, voice }) => ({ id, brief, voice })) };
   const [clean, setClean] = useState(() => JSON.stringify(saved));
   // Brings back edits you left on this Reel, unless it has changed since.
   const [form, setForm] = useState(() => getDraft<typeof saved>(reel.id, clean) ?? saved);
@@ -35,7 +36,7 @@ export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled,
   const { busy, error, run } = useAction();
   const now = JSON.stringify(form), dirty = now !== clean, off = disabled || busy;
   // The title, caption and hashtags aren't in the video, so changing them doesn't call for a new render.
-  const video = (f: typeof saved) => JSON.stringify([f.voice, f.voice_rate, f.music, f.scenes, f.cast]);
+  const video = (f: typeof saved) => JSON.stringify([f.voice, f.voice_rate, f.voice_model, f.stability, f.music, f.scenes, f.cast]);
   const mustRender = needsRender || (dirty && video(form) !== video(JSON.parse(clean)));
   useEffect(() => { if (dirty) keepDraft(reel.id, clean, form); else dropDraft(reel.id); }, [dirty, reel.id, clean, form]);
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
@@ -50,6 +51,9 @@ export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled,
     return f ? f() : {};
   });
   const again = (part: "text" | "drawing" | "caption" | "character", sceneId?: string) => { after(() => rewrite(reel.id, { part, sceneId, instruction: wish })); };
+
+  /** Only ElevenLabs voices can act, so this follows the voice picked right now. */
+  const speaks = (i: number) => { const at = Math.max(0, cast.findIndex((c) => c.name === scenes[i].who)); return (form.cast[at]?.voice ?? form.voice).startsWith("eleven:"); };
 
   const tools = (key: string, options: [string, () => void][]) => (
     ask === key ? (
@@ -81,6 +85,7 @@ export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled,
               <h3 id={`scene-${s.id}`}>Scene {i + 1}{s.who && cast.length > 1 && `, ${s.who}`}</h3>
               <label>Narration<textarea rows={2} value={form.scenes[i].narration} maxLength={600} disabled={off} onChange={(e) => setScene(i, { narration: e.target.value })} /></label>
               <label>On screen<input value={form.scenes[i].on_screen_text} maxLength={60} disabled={off} onChange={(e) => setScene(i, { on_screen_text: e.target.value })} /></label>
+              {speaks(i) && <label>Spoken<select value={form.scenes[i].delivery ?? ""} disabled={off} onChange={(e) => setScene(i, { delivery: e.target.value || null })}><option value="">Naturally</option>{Object.entries(FEELINGS).map(([k, name]) => <option key={k} value={k}>{name}</option>)}</select></label>}
               {clipCost !== null && (
                 <label className="tick">{s.clip && form.scenes[i].animate ? "AI video clip, ready" : `AI video clip, about $${(clipCost * Math.min(15, Math.max(5, Math.ceil((form.scenes[i].narration.length / 14 + 0.3) / 1.2)))).toFixed(2)}`}
                   <input type="checkbox" role="switch" checked={form.scenes[i].animate} disabled={off} onChange={(e) => setScene(i, { animate: e.target.checked })} /></label>
@@ -110,6 +115,7 @@ export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled,
         <div className="pair">
           {!cast.length && <VoiceSelect voices={voices} value={form.voice} disabled={off} onChange={(voice) => set({ voice })} />}
           <label>Speed, words a minute<input type="number" min={120} max={320} step={5} value={form.voice_rate} onChange={(e) => set({ voice_rate: Number(e.target.value) })} /></label>
+          {scenes.some((_, i) => speaks(i)) && <VoiceQuality model={form.voice_model} stability={form.stability} disabled={off} onChange={set} />}
         </div>
         <label className="tick">Add an original beat<input type="checkbox" role="switch" checked={form.music} onChange={(e) => set({ music: e.target.checked })} /></label>
       </fieldset>

@@ -1,8 +1,11 @@
 // ElevenLabs API, from elevenlabs.io/docs read 29 December 2026. Eleven v4 has no speed setting, so the app sets the pace itself.
 import { ServiceError } from "./errors";
 import { call, getInfo, getKey, HOSTS, saveInfo } from "./services";
+import type { VoiceModel } from "./types";
 
-export const VOICE_MODEL = "eleven_v4";
+export const VOICE_MODEL: VoiceModel = "eleven_v4";
+/** Turbo costs half as much per character. Both understand tags such as [whispers]. */
+export const VOICE_MODELS: Record<VoiceModel, { name: string; credits: number }> = { eleven_v4: { name: "Eleven v4", credits: 1 }, eleven_v4_turbo: { name: "Eleven v4 Turbo", credits: 0.5 } };
 export interface CloudVoice { id: string; name: string; locale: string; label: string; preview: string | null; use: string }
 export interface VoiceAccount { voices: CloudVoice[]; plan: string | null; used: number | null; limit: number | null }
 
@@ -47,11 +50,20 @@ export const voiceAccount = (u: string) => getInfo<VoiceAccount>(u, "elevenlabs"
 export const creditsLeft = (a: VoiceAccount) => (a.limit === null || a.used === null ? null : Math.max(0, a.limit - a.used));
 
 export interface Speech { mp3: Buffer; chars: string[]; from: number[]; to: number[] }
-export async function speak(key: string, voice: string, text: string, seed: number): Promise<Speech> {
+export async function speak(key: string, voice: string, text: string, seed: number, { model = VOICE_MODEL, stability = 0.5 }: { model?: VoiceModel; stability?: number } = {}): Promise<Speech> {
   const res = await call("elevenlabs", `${HOSTS.elevenlabs}/v1/text-to-speech/${encodeURIComponent(voice)}/with-timestamps?output_format=mp3_44100_128`, {
     method: "POST", headers: { "xi-api-key": key, "Content-Type": "application/json" },
-    body: JSON.stringify({ text, model_id: VOICE_MODEL, voice_settings: { stability: 0.5, similarity_boost: 0.75 }, seed }),
+    body: JSON.stringify({ text, model_id: model, voice_settings: { stability, similarity_boost: 0.75 }, seed }),
   }, { seconds: 120, explain });
   const r = await res.json() as { audio_base64: string; alignment?: { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] } | null };
-  return { mp3: Buffer.from(r.audio_base64, "base64"), chars: r.alignment?.characters ?? [], from: r.alignment?.character_start_times_seconds ?? [], to: r.alignment?.character_end_times_seconds ?? [] };
+  return { mp3: Buffer.from(r.audio_base64, "base64"), ...withoutTags({ chars: r.alignment?.characters ?? [], from: r.alignment?.character_start_times_seconds ?? [], to: r.alignment?.character_end_times_seconds ?? [] }) };
+}
+
+/** Tags like [whispers] may be timed along with the words, but nobody says them. */
+export function withoutTags(s: Omit<Speech, "mp3">): Omit<Speech, "mp3"> {
+  let inside = false;
+  const keep = s.chars.map((c) => { if (c === "[") inside = true; const said = !inside; if (c === "]") inside = false; return said; });
+  while (keep.includes(true) && !s.chars[keep.indexOf(true)].trim()) keep[keep.indexOf(true)] = false;
+  const only = <T>(list: T[]) => list.filter((_, i) => keep[i]);
+  return { chars: only(s.chars), from: only(s.from), to: only(s.to) };
 }

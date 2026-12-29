@@ -7,13 +7,14 @@ import { db, newId } from "./db";
 import { MEDIA_DIR } from "./paths";
 import { tooMuch } from "./budget";
 import { estimate, type Estimate } from "./estimate";
-import { pictureMaker } from "./pictures";
+import { pictureMaker, pictureMakers } from "./pictures";
+import { CLIPS } from "./pruna";
+import { MAX_SCRIPT, readScript } from "./script";
 import { hasKey } from "./services";
 import { SAMPLE } from "./sample";
 import { wallTimeToUtc } from "./time";
-import type { CastMember, Character, Check, Concept, Job, JobKind, NewScene, Places, Profile, Reel, Scene, Schedule, VideoReference } from "./types";
-
-const MAX_SCRIPT = 3500;
+import { z } from "zod";
+import { DELIVERIES, type CastMember, Character, Check, Concept, Delivery, Job, JobKind, NewScene, OwnScript, Places, Profile, Reel, Scene, Schedule, VideoReference, VoiceModel } from "./types";
 
 /** A problem the user can fix; its message is shown as is. */
 export class UserError extends Error {}
@@ -108,21 +109,47 @@ export function requestScript(u: string, conceptId: string): string {
   return id;
 }
 
-export function requestOwnScript(u: string, input: { script: string; cast: "new" | "mine"; reference: string }): string {
+const Own = z.object({
+  script: z.string(), aloud: z.record(z.string().max(MAX_SCRIPT), z.boolean()),
+  cast: z.array(z.object({ name: z.string().max(60), character: z.string().max(60).nullable(), brief: z.string().max(400), voice: z.string().max(200) })).max(40),
+  reference: z.string().max(60), look: z.string().trim().max(200), wishes: z.string().trim().max(500), pace: z.enum(["calm", "normal", "fast"]), labels: z.boolean(),
+  acting: z.enum(["plain", "cues", "full"]), voice_model: z.enum(["eleven_v4", "eleven_v4_turbo"]), stability: z.number().min(0).max(1),
+  voice_rate: z.number().transform((n) => Math.min(320, Math.max(120, Math.round(n)))), music: z.boolean(),
+  picture_maker: z.enum(["google", "mac"]).nullable(), clips: z.number().int().min(0).max(16), clip_quality: z.enum(Object.keys(CLIPS) as (keyof typeof CLIPS)[]), render: z.boolean(),
+});
+
+export function requestOwnScript(u: string, raw: OwnScript): string {
   if (!pictureMaker(u)) throw new UserError("Reels from your own script need the picture maker. The README explains how to install it.");
-  const script = input.script.trim(), p = getProfile(u), id = newId(), mine = input.cast === "mine" ? activeCharacter(u) : undefined;
-  if (script.length < 20) throw new UserError("Paste your script first.");
-  if (script.length > MAX_SCRIPT) throw new UserError(`Keep the script under ${MAX_SCRIPT.toLocaleString("en")} characters. That's already about three minutes.`);
-  if (input.cast === "mine" && !mine) throw new UserError("You don't have a character yet. Make one in Settings, or let the script create new ones.");
-  const hits = excludedHits(p.exclusions, script);
+  const checked = Own.safeParse(raw);
+  if (!checked.success) throw new UserError("Some of the choices on this page aren't valid. Reload it and try again.");
+  const input: OwnScript = { ...checked.data, script: checked.data.script.trim() }, p = getProfile(u), id = newId();
+  if (input.script.length < 20) throw new UserError("Paste your script first.");
+  if (input.script.length > MAX_SCRIPT) throw new UserError(`Keep the script under ${MAX_SCRIPT.toLocaleString("en")} characters. That's already about three minutes.`);
+  const read = readScript(input.script, input.aloud);
+  if (!read.words) throw new UserError("Nothing in this script is read aloud. Mark at least one part to be read.");
+  input.cast = input.cast.filter((c) => read.speakers.some((s) => s.name === c.name));
+  for (const c of input.cast) {
+    if (c.character && !getCharacter(u, c.character)?.closed_file) throw new UserError(`The character chosen for ${c.name} isn't ready. Pick another one.`);
+    if (!c.character && c.brief.trim()) c.brief = cleanBrief(c.brief);
+  }
+  if (input.picture_maker && !pictureMakers(u)[input.picture_maker]) throw new UserError("That picture maker isn't set up. Pick another one.");
+  const hits = excludedHits(p.exclusions, input.script);
   if (hits.length) throw new UserError(`Your script uses words you excluded in Settings: ${hits.join(", ")}.`);
   db.transaction(() => {
-    db.prepare("INSERT INTO reels (id, user_id, title, status, voice, voice_rate, music, style, character_id, character_brief, reference, created_at) VALUES (?,?,'Your script','draft',?,?,?,'pictures',?,?,?,?)")
-      .run(id, u, p.voice, p.voice_rate, p.music, mine?.id ?? null, mine?.brief ?? "", input.reference ? styleFrom(u, input.reference) : null, Date.now());
+    db.prepare(`INSERT INTO reels (id, user_id, title, status, voice, voice_rate, music, style, reference, look, voice_model, stability, picture_maker, clip_quality, created_at)
+      VALUES (?,?,'Your script','draft',?,?,?,'pictures',?,?,?,?,?,?,?)`)
+      .run(id, u, p.voice, input.voice_rate, input.music ? 1 : 0, input.reference ? styleFrom(u, input.reference) : null, input.look || null, input.voice_model, input.stability, input.picture_maker, input.clip_quality, Date.now());
     setStatus(id, "draft", "you", "Started from your script");
-    enqueue(u, "script", id, { script });
+    enqueue(u, "script", id, input);
   })();
   return id;
+}
+
+/** The script and choices a Reel was made from, to start another one from them. */
+export function ownScriptOf(u: string, reelId: string): (Partial<OwnScript> & { script: string }) | null {
+  const row = db.prepare("SELECT payload FROM jobs WHERE subject = ? AND user_id = ? AND kind = 'script' ORDER BY created_at DESC LIMIT 1").get(reelId, u) as { payload: string } | undefined;
+  const payload = row && JSON.parse(row.payload) as Partial<OwnScript>;
+  return payload?.script ? { ...payload, script: payload.script } : null;
 }
 
 export function retryScript(u: string, id: string) {
@@ -138,9 +165,9 @@ export function dismissConcept(u: string, id: string) {
 
 export function insertScenes(reelId: string, scenes: NewScene[]) {
   db.prepare("DELETE FROM scenes WHERE reel_id = ?").run(reelId);
-  const add = db.prepare(`INSERT INTO scenes (id, reel_id, position, narration, on_screen_text, layout, motion, background, color_a, color_b, prop_brief, prop_svg, cast_id, movement, animate)
-    VALUES (@id, @reel_id, @position, @narration, @on_screen_text, @layout, @motion, @background, @color_a, @color_b, @prop_brief, @prop_svg, @cast_id, @movement, @animate)`);
-  scenes.forEach((s, position) => add.run({ cast_id: null, movement: null, animate: 0, ...s, id: newId(), reel_id: reelId, position }));
+  const add = db.prepare(`INSERT INTO scenes (id, reel_id, position, narration, on_screen_text, layout, motion, background, color_a, color_b, prop_brief, prop_svg, cast_id, movement, animate, delivery)
+    VALUES (@id, @reel_id, @position, @narration, @on_screen_text, @layout, @motion, @background, @color_a, @color_b, @prop_brief, @prop_svg, @cast_id, @movement, @animate, @delivery)`);
+  scenes.forEach((s, position) => add.run({ cast_id: null, movement: null, animate: 0, delivery: null, ...s, id: newId(), reel_id: reelId, position }));
 }
 
 /** Which scenes of a new Reel become video clips: the opening, then the key moments, then whatever is furthest from a clip. */
@@ -163,9 +190,10 @@ export function speakersOf(reel: Reel, scenes: Scene[]) {
     return { characterId: who?.character_id ?? reel.character_id, voice: who?.voice ?? reel.voice };
   });
 }
+export const clipQuality = (u: string, reel: Reel) => reel.clip_quality ?? getProfile(u).clip_quality;
 export function nextRender(u: string, reel: Reel): Estimate {
   const scenes = getScenes(reel.id), undrawn = getCast(reel.id).filter((c) => !getCharacter(u, c.character_id)?.closed_file).length;
-  return estimate(reel, scenes, speakersOf(reel, scenes).map((s) => s.voice), undrawn, pictureMaker(u), hasKey(u, "pruna") ? getProfile(u).clip_quality : null);
+  return estimate(reel, scenes, speakersOf(reel, scenes).map((s) => s.voice), undrawn, pictureMaker(u, reel.picture_maker), hasKey(u, "pruna") ? clipQuality(u, reel) : null);
 }
 
 export function recordAsset(u: string, reelId: string, kind: string, source: string, license: string, content: string) {
@@ -186,7 +214,7 @@ export function createSample(u: string): string {
   return id;
 }
 
-export function editReel(u: string, id: string, input: { title: string; caption: string; hashtags: string; voice: string; voice_rate: number; music: boolean; scenes: { id: string; narration: string; on_screen_text: string; animate?: boolean }[]; cast?: { id: string; brief: string; voice: string }[] }) {
+export function editReel(u: string, id: string, input: { title: string; caption: string; hashtags: string; voice: string; voice_rate: number; voice_model?: VoiceModel; stability?: number; music: boolean; scenes: { id: string; narration: string; on_screen_text: string; animate?: boolean; delivery?: Delivery | null }[]; cast?: { id: string; brief: string; voice: string }[] }) {
   const reel = mustBeEditable(u, id);
   const hashtags = [...new Set(input.hashtags.split(/[\s,]+/).map((h) => h.replace(/^#+/, "")).filter(Boolean))];
   if (hashtags.length > 30) throw new UserError("Instagram allows 30 hashtags at most.");
@@ -202,16 +230,19 @@ export function editReel(u: string, id: string, input: { title: string; caption:
     const brief = cleanBrief(n.brief), redraw = brief !== now.brief;
     return redraw || n.voice !== c.voice ? [{ ...c, brief, voice: n.voice, redraw, look: now.look }] : [];
   });
+  const model = input.voice_model === "eleven_v4" || input.voice_model === "eleven_v4_turbo" ? input.voice_model : reel.voice_model;
+  const stability = Number.isFinite(input.stability) ? Math.min(1, Math.max(0, input.stability!)) : reel.stability;
+  const said = (n: { delivery?: Delivery | null }, s: Scene) => (n.delivery === undefined ? s.delivery : DELIVERIES.find((d) => d === n.delivery) ?? null);
   const before = getScenes(id), moves = (n: { animate?: boolean }, s: Scene) => (n.animate === undefined ? s.animate : n.animate ? 1 : 0);
-  const video = recast.length > 0 || reel.voice !== input.voice || reel.voice_rate !== rate || !!reel.music !== input.music ||
-    before.some((s) => { const n = input.scenes.find((x) => x.id === s.id); return n && (n.narration.trim() !== s.narration || n.on_screen_text.trim() !== s.on_screen_text || moves(n, s) !== s.animate); });
+  const video = recast.length > 0 || reel.voice !== input.voice || reel.voice_rate !== rate || !!reel.music !== input.music || reel.voice_model !== model || reel.stability !== stability ||
+    before.some((s) => { const n = input.scenes.find((x) => x.id === s.id); return n && (n.narration.trim() !== s.narration || n.on_screen_text.trim() !== s.on_screen_text || moves(n, s) !== s.animate || said(n, s) !== s.delivery); });
   const text = reel.title !== input.title.trim() || reel.caption !== input.caption.trim() || reel.hashtags !== JSON.stringify(hashtags);
   if (!video && !text) return;
   db.transaction(() => {
-    db.prepare("UPDATE reels SET title = ?, caption = ?, hashtags = ?, voice = ?, voice_rate = ?, music = ? WHERE id = ?")
-      .run(input.title.trim(), input.caption.trim(), JSON.stringify(hashtags), input.voice, rate, input.music ? 1 : 0, id);
-    const set = db.prepare("UPDATE scenes SET narration = ?, on_screen_text = ?, animate = ? WHERE id = ? AND reel_id = ?");
-    for (const s of input.scenes) { const old = before.find((x) => x.id === s.id); if (old) set.run(s.narration.trim(), s.on_screen_text.trim(), moves(s, old), s.id, id); }
+    db.prepare("UPDATE reels SET title = ?, caption = ?, hashtags = ?, voice = ?, voice_rate = ?, music = ?, voice_model = ?, stability = ? WHERE id = ?")
+      .run(input.title.trim(), input.caption.trim(), JSON.stringify(hashtags), input.voice, rate, input.music ? 1 : 0, model, stability, id);
+    const set = db.prepare("UPDATE scenes SET narration = ?, on_screen_text = ?, animate = ?, delivery = ? WHERE id = ? AND reel_id = ?");
+    for (const s of input.scenes) { const old = before.find((x) => x.id === s.id); if (old) set.run(s.narration.trim(), s.on_screen_text.trim(), moves(s, old), said(s, old), s.id, id); }
     for (const c of recast) {
       const character_id = c.redraw ? addCharacter(u, c.brief, c.look) : c.character_id;
       db.prepare("UPDATE reel_cast SET voice = ?, character_id = ? WHERE id = ?").run(c.voice, character_id, c.id);

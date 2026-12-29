@@ -171,6 +171,7 @@ fieldset { border: 0; min-width: 0; width: 100%; background: var(--card); border
 legend { float: left; width: 100%; padding: 0; font-weight: 600; font-size: 1.0625rem; letter-spacing: -.008em; }
 
 .voice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; align-items: end; width: 100%; }
+.voice > label:only-child { grid-column: 1 / -1; }
 .voice .error { grid-column: 1 / -1; }
 .sums { display: grid; grid-template-columns: 1fr auto; gap: .45rem 1rem; width: 100%; font-size: .9375rem; }
 .sums dt { color: var(--soft); }
@@ -201,6 +202,24 @@ input[type=file] { padding: .55rem .8rem; }
 .again { display: grid; gap: .8rem; width: 100%; padding: 1rem; border-radius: 1rem; background: var(--page); transform-origin: 3rem 0; transition: opacity 200ms, transform var(--settle) var(--spring); }
 .again input { background: #fff; }
 @starting-style { .again { opacity: 0; transform: scale(.94) translateY(-.4rem); } }
+
+/* Your own script: which parts are read aloud */
+.narrow .part { margin-top: 0; }
+.part { display: grid; gap: 1.1rem; justify-items: start; width: 100%; }
+.part h2 { font-size: 1.0625rem; font-weight: 600; letter-spacing: -.008em; }
+.part .role { width: 100%; }
+.part .role + .role { padding-top: 1.25rem; border-top: 1px solid var(--line); }
+.role small { font-weight: 400; }
+.reading { display: grid; gap: .5rem; width: 100%; }
+.reading li { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .25rem 1rem; align-items: baseline; }
+.reading strong { font-size: .875rem; font-weight: 600; overflow-wrap: anywhere; }
+.reading li > span { display: flex; flex-wrap: wrap; gap: .3rem; }
+.bit { display: inline; min-height: 1.75rem; padding: .25rem .6rem; border-radius: .6rem; font-size: .9375rem; font-weight: 400; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
+.bit[aria-pressed=true] { background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.bit[aria-pressed=false] { background: none; color: var(--soft); font-style: italic; box-shadow: inset 0 0 0 1px var(--line); text-decoration: line-through; text-decoration-color: var(--edge); }
+.bit:hover:not(:disabled) { background: var(--fill); }
+.offer { display: grid; gap: .8rem; padding: 1rem; border-radius: .9rem; background: #fff; }
+.offer .words { max-height: 20rem; overflow: auto; white-space: pre-wrap; }
 
 /* Toolbar: only up while there is something to save or render, and it leaves the way it came */
 .bar { position: sticky; bottom: 1rem; z-index: 5; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; width: 100%; padding: .6rem .6rem .6rem 1.25rem; border-radius: 1.75rem; background: var(--bar); backdrop-filter: var(--bar-blur); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .6), 0 0 0 1px #14151c14, 0 12px 40px #14151c33; font-size: .9375rem; font-weight: 550; transition: opacity 200ms, transform var(--settle) var(--spring), backdrop-filter 250ms, visibility 0s; }
@@ -259,6 +278,7 @@ dialog .row { display: grid; grid-template-columns: 1fr 1fr; margin-top: 1.4rem;
   .tabs { width: 100%; }
   :root { --top: 0rem; }
   .scene { grid-template-columns: minmax(0, 1fr); }
+  .reading li { grid-template-columns: minmax(0, 1fr); }
   .bar { padding-left: .6rem; }
   .bar > span:first-child { padding-left: .65rem; }
 }

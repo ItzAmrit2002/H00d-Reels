@@ -7,7 +7,7 @@ Makes short Reels about any topic, from Claude's ideas or your own script, witho
 | Ideas, scripts, captions | Claude (`claude-opus-5-6`) |
 | Your character and the scene pictures | Nano Banana 3 by Google, about $0.04 each. Without a key: FLUX.2 klein, on your Mac, at no cost |
 | Video clips from chosen pictures | P-Video-2-Pro by Pruna, $0.025 to $0.075 a second. Without a key: a moving camera over the picture |
-| Voice | ElevenLabs v4, one credit a character. Without a key: the voices built into macOS |
+| Voice | ElevenLabs v4, one credit a character, or half that with v4 Turbo. Without a key: the voices built into macOS |
 | Drawings, if you have no character | Claude |
 | Beat, animation, captions, video file | This app, on your Mac |
 
@@ -61,7 +61,15 @@ An approved Reel has **Post now** next to **Schedule**, with the same choices fo
 
 ### From your own script
 
-Open Reels, **Use my own script**, and paste it. Claude splits it into scenes and creates up to three characters, each with its own voice. The words are read exactly as written. Speaker names (`Robot:`), headings and notes in brackets guide the scenes and aren't read. Check the plan, then render. With Nano Banana 3, a one-minute Reel takes about 5 minutes. On your Mac, drawing takes about 5 minutes for each character and 3 minutes for each scene.
+Open Reels, **Use my own script**, and paste it or open a text or subtitle file. The page shows how it understood the script while you type: who speaks, what is read aloud, and how long it takes. Click any part to correct it. The words are read exactly as written.
+
+- **Speakers:** `Robot:`, `Robot (excited):`, or a screenplay with names in capitals. Each of up to three characters gets a look and a voice. Let Claude choose, describe one, or reuse a character that is already drawn.
+- **Not read:** headings, `Scene 2`, times, notes in brackets, and lines such as `Visual:`, `On screen:` or `SFX:`. They guide the scenes.
+- **Acting:** with an ElevenLabs voice, notes such as `(whispering)` or `[excited]` change how the next line is spoken. You can also let Claude add feeling, choose Eleven v4 Turbo for half the credits, and set how lively the voice is. "Hear the first line" plays a line with these settings and uses credits.
+- **Look:** art style, reference, pace, who makes the pictures, and how many scenes become video clips. These apply to this Reel only.
+- **Improve it with Claude:** suggests a stronger opening, a shorter version, corrected spelling, acting notes or a dialogue. Your script changes only if you choose "Use this version".
+
+**Plan this Reel** lets you check the plan before anything is drawn. **Plan and render** goes straight to the video, within your monthly limit. On a finished Reel, "Make another version from this script" opens the page again with the same choices. With Nano Banana 3, a one-minute Reel takes about 5 minutes. On your Mac, drawing takes about 5 minutes for each character and 3 minutes for each scene.
 
 ### Reference videos
 
@@ -88,4 +96,4 @@ Everything is in `.data/`: the database, videos and the encryption key. All keys
 
 - `src/app`: screens and server actions
 - `src/worker`: runs rendering, writing and posting in the background
-- `src/lib`: `claude.ts` writes and draws, `elevenlabs.ts` and `narrate.ts` speak, `google.ts` and `pictures.ts` make pictures, `pruna.ts` and `clips.ts` make video clips, `budget.ts` keeps the limit, `render.ts` makes the video, `publish.ts` posts to Instagram, `publish-youtube.ts` posts to YouTube, `studio.ts` holds the rules
+- `src/lib`: `script.ts` reads your own scripts, `claude.ts` writes and draws, `elevenlabs.ts` and `narrate.ts` speak, `google.ts` and `pictures.ts` make pictures, `pruna.ts` and `clips.ts` make video clips, `budget.ts` keeps the limit, `render.ts` makes the video, `publish.ts` posts to Instagram, `publish-youtube.ts` posts to YouTube, `studio.ts` holds the rules

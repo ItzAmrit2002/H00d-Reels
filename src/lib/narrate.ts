@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { RATE, trim } from "./audio";
 import { spend } from "./budget";
 import type { Word } from "./draw";
-import { creditsLeft, refreshVoices, speak, voiceAccount, VOICE_MODEL, type Speech } from "./elevenlabs";
+import { creditsLeft, refreshVoices, speak, voiceAccount, VOICE_MODELS, type Speech } from "./elevenlabs";
 import { ShownError } from "./errors";
 import { DATA_DIR, MEDIA_DIR } from "./paths";
 import { getKey, pool } from "./services";
@@ -23,12 +23,15 @@ export interface Take { pcm: Int16Array; words: Word[] | null }
 
 /** Square brackets would be taken as acting directions, not as text. */
 const spoken = (text: string) => text.trim().replace(/[[\]]/g, " ");
+/** What ElevenLabs gets: the words, and how to say them. */
+const directed = (s: Pick<Scene, "narration" | "delivery">) => `${s.delivery ? `[${s.delivery}] ` : ""}${spoken(s.narration)}`;
+type Sound = Pick<Reel, "id" | "voice_model" | "stability">;
 /** The same words in the same voice always get the same file, so rendering again costs no credits. */
-export const voiceFile = (reelId: string, s: Pick<Scene, "narration" | "voice_take">, voice: string) =>
-  `${reelId}-voice-${createHash("sha256").update(JSON.stringify([VOICE_MODEL, voice, spoken(s.narration), s.voice_take])).digest("hex").slice(0, 16)}`;
-/** Characters that still have to be bought, one credit each. */
-export const creditsFor = (reelId: string, scenes: Scene[], voices: string[]) =>
-  scenes.reduce((n, s, i) => n + (isCloud(voices[i]) && !existsSync(path.join(MEDIA_DIR, `${voiceFile(reelId, s, voices[i])}.json`)) ? spoken(s.narration).length : 0), 0);
+export const voiceFile = (reel: Sound, s: Pick<Scene, "narration" | "voice_take" | "delivery">, voice: string) =>
+  `${reel.id}-voice-${createHash("sha256").update(JSON.stringify([reel.voice_model, voice, directed(s), s.voice_take, ...(reel.stability === 0.5 ? [] : [reel.stability])])).digest("hex").slice(0, 16)}`;
+/** Credits that still have to be spent. ElevenLabs doesn't say whether it counts tags, so they're included. */
+export const creditsFor = (reel: Sound, scenes: Scene[], voices: string[]) =>
+  Math.ceil(scenes.reduce((n, s, i) => n + (isCloud(voices[i]) && !existsSync(path.join(MEDIA_DIR, `${voiceFile(reel, s, voices[i])}.json`)) ? directed(s).length : 0), 0) * VOICE_MODELS[reel.voice_model].credits);
 
 async function decode(file: string, tempo = 1): Promise<{ pcm: Int16Array; from: number }> {
   const { stdout } = await run(FFMPEG, ["-v", "error", "-i", file, ...(tempo === 1 ? [] : ["-af", `atempo=${tempo.toFixed(4)}`]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-"], { encoding: "buffer", maxBuffer: 200e6 });
@@ -52,18 +55,18 @@ export function wordsFrom(text: string, s: Pick<Speech, "chars" | "from" | "to">
 
 export async function narrate(u: string, reel: Reel, scenes: Scene[], voices: string[], onProgress: (text: string) => void): Promise<{ takes: Take[]; license: Check; source: string; terms: string }> {
   onProgress("Recording the voiceover");
-  const media = (f: string) => path.join(MEDIA_DIR, f), files = scenes.map((s, i) => (isCloud(voices[i]) ? voiceFile(reel.id, s, voices[i]) : null));
+  const media = (f: string) => path.join(MEDIA_DIR, f), files = scenes.map((s, i) => (isCloud(voices[i]) ? voiceFile(reel, s, voices[i]) : null));
   const missing = scenes.map((_, i) => i).filter((i) => files[i] && !existsSync(media(`${files[i]}.json`)));
 
   if (missing.length) {
-    const key = getKey(u, "elevenlabs"), need = creditsFor(reel.id, scenes, voices);
+    const key = getKey(u, "elevenlabs"), need = creditsFor(reel, scenes, voices);
     // Asked first, so that a half-recorded Reel doesn't use up the last credits, and nothing runs into paid overage.
     const left = creditsLeft(await refreshVoices(u));
     if (left !== null && need > left) throw new ShownError(`This voiceover needs ${need.toLocaleString("en")} ElevenLabs credits, but only ${left.toLocaleString("en")} are left this month.`);
     let made = 0;
     await pool(missing, 2, async (i) => {
-      const text = spoken(scenes[i].narration), said = await speak(key, cloudId(voices[i]), text, 1000 + scenes[i].voice_take);
-      spend(u, "voiceover", VOICE_MODEL, 0, text.length);
+      const text = directed(scenes[i]), said = await speak(key, cloudId(voices[i]), text, 1000 + scenes[i].voice_take, { model: reel.voice_model, stability: reel.stability });
+      spend(u, "voiceover", reel.voice_model, 0, text.length);
       await writeFile(media(`${files[i]}.mp3`), said.mp3);
       // The JSON goes last: it marks the recording as complete.
       await writeFile(media(`${files[i]}.json`), JSON.stringify({ chars: said.chars, from: said.from, to: said.to }));
@@ -103,7 +106,7 @@ export async function narrate(u: string, reel: Reel, scenes: Scene[], voices: st
   const free = cloud && account?.plan === "free";
   const terms = [cloud && (free ? "ElevenLabs free plan: no commercial use" : "ElevenLabs paid plan: commercial use allowed"), mac && MAC_LICENSE].filter(Boolean).join(". ");
   return {
-    takes, terms, source: `${[cloud && "ElevenLabs v4", mac && "macOS"].filter(Boolean).join(" and ")}: ${names}`,
+    takes, terms, source: `${[cloud && `ElevenLabs (${VOICE_MODELS[reel.voice_model].name})`, mac && "macOS"].filter(Boolean).join(" and ")}: ${names}`,
     license: { name: "Voice license", level: "warning", ok: !mac && !free, detail: mac ? MAC_WARNING : free ? "ElevenLabs' free plan doesn't allow commercial use." : terms },
   };
 }

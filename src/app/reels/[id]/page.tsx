@@ -10,7 +10,7 @@ import { limitOf, spentThisMonth } from "@/lib/budget";
 import { pictureMaker } from "@/lib/pictures";
 import { CLIPS } from "@/lib/pruna";
 import { hasKey } from "@/lib/services";
-import { canHurry, getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender } from "@/lib/studio";
+import { canHurry, clipQuality, getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender, ownScriptOf } from "@/lib/studio";
 import { formatTime, nextSlot } from "@/lib/time";
 import type { Check, Schedule } from "@/lib/types";
 import { isCloud, matchVoice, voicesFor } from "@/lib/voice";
@@ -66,8 +66,9 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
   const members = getCast(reel.id), voices = await voicesFor(u, [reel.voice, ...members.map((c) => c.voice)]), voice = matchVoice(voices, reel.voice), short = (n: string) => n.replace(/ \(.*$/, "");
   const cast = members.map((c) => { const who = getCharacter(u, c.character_id); return { id: c.id, name: c.name, voice: matchVoice(voices, c.voice), brief: who?.brief ?? "", picture: who?.closed_file ? `/media/picture/${who.id}` : null }; });
   const leftOut = JSON.parse(reel.left_out ?? "[]") as string[], reference = reel.reference ? JSON.parse(reel.reference) as { title: string } : null;
-  const next = nextRender(u, reel), pruna = hasKey(u, "pruna"), online = pictureMaker(u) === "google", left = Math.max(0, limitOf(u) - spentThisMonth(u));
+  const next = nextRender(u, reel), pruna = hasKey(u, "pruna"), online = pictureMaker(u, reel.picture_maker) === "google", left = Math.max(0, limitOf(u) - spentThisMonth(u));
   const bill = [next.usd >= 0.005 && `about $${next.usd.toFixed(2)}`, next.credits > 0 && `${next.credits.toLocaleString("en")} voice credits`].filter(Boolean).join(" and ");
+  const own = !!ownScriptOf(u, reel.id);
   const state = statusOf(reel, posts), stale = !!reel.render_file && reel.render_version !== reel.version;
   const locked = ["scheduled", "publishing", "published"].includes(reel.status) || state === "due";
   const needsRender = !locked && (stale || !reel.render_file || reel.status === "failed" || reel.status === "draft");
@@ -94,7 +95,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
           {working ? (
             <Working text={job.progress} />
           ) : !scenes.length ? (
-            <><p className="error">{job?.error ?? "This Reel has no script."}</p><Act action={retryScript.bind(null, reel.id)} look="primary">Try writing it again</Act></>
+            <><p className="error">{job?.error ?? "This Reel has no script."}</p><Act action={retryScript.bind(null, reel.id)} look="primary">Try writing it again</Act>{own && <Link href={`/new?from=${reel.id}`}>Change the script or its settings</Link>}</>
           ) : state === "due" ? (
             <><p><strong>It&apos;s time to post.</strong> Download the video, copy the caption, and upload both in Instagram. Turn on Instagram&apos;s AI label for the post.</p>
               <div className="row"><a className="button primary" href={`/media/${reel.id}?download=mp4`}>Download video</a><Copy text={s!.caption} /><Act action={markPosted.bind(null, s!.id)}>I posted it</Act><Act action={cancelSchedule.bind(null, s!.id)} look="plain">Skip this post</Act></div>{posts.youtube && places}</>
@@ -144,10 +145,10 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
         {scenes.length > 0 && (
           <Editor
             key={`${reel.version}:${job?.id ?? ""}:${job?.status ?? ""}`}
-            reel={{ id: reel.id, title: reel.title, caption: reel.caption, hashtags: (JSON.parse(reel.hashtags) as string[]).join(" "), voice, stored_voice: short(voice) === short(reel.voice) ? reel.voice : voice, voice_rate: reel.voice_rate, music: !!reel.music, character: reel.character_brief, character_svg: reel.character_svg, character_picture: reel.style === "pictures" ? `/media/picture/${reel.character_id}` : null, pictures: reel.style === "pictures" }}
+            reel={{ id: reel.id, title: reel.title, caption: reel.caption, hashtags: (JSON.parse(reel.hashtags) as string[]).join(" "), voice, stored_voice: short(voice) === short(reel.voice) ? reel.voice : voice, voice_rate: reel.voice_rate, voice_model: reel.voice_model, stability: reel.stability, music: !!reel.music, character: reel.character_brief, character_svg: reel.character_svg, character_picture: reel.style === "pictures" ? `/media/picture/${reel.character_id}` : null, pictures: reel.style === "pictures" }}
             cast={cast}
-            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a, animate: !!x.animate, clip: !!x.clip_file, spoken: isCloud(cast.find((c) => c.id === x.cast_id)?.voice ?? cast[0]?.voice ?? voice) }))}
-            clipCost={pruna && reel.style === "pictures" ? CLIPS[profile.clip_quality].usd : null}
+            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a, animate: !!x.animate, delivery: x.delivery, clip: !!x.clip_file, spoken: isCloud(cast.find((c) => c.id === x.cast_id)?.voice ?? cast[0]?.voice ?? voice) }))}
+            clipCost={pruna && reel.style === "pictures" ? CLIPS[clipQuality(u, reel)].usd : null}
             online={online}
             voices={voices}
             disabled={working || locked}
@@ -162,6 +163,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
           <ul className="log">{events.map((e) => <li key={e.id}><time>{formatTime(e.created_at, timezone)}</time> <strong>{PART[e.status] ?? e.status}</strong> {e.note}</li>)}</ul>
           {assets.length > 0 && <table><thead><tr><th>Part</th><th>Made by</th><th>License</th></tr></thead><tbody>{assets.map((a) => <tr key={a.kind}><td>{a.kind}</td><td>{a.source}</td><td>{a.license}</td></tr>)}</tbody></table>}
         </details>
+        {own && scenes.length > 0 && <Link className="button plain flush" href={`/new?from=${reel.id}`}>Make another version from this script</Link>}
         {!locked && <Act action={deleteReel.bind(null, reel.id)} look="plain danger flush" forget={reel.id} confirm={{ title: "Delete this Reel?", body: `“${reel.title}” and its video are deleted. This can't be undone.`, yes: "Delete" }}>Delete Reel</Act>}
       </div>
     </div>

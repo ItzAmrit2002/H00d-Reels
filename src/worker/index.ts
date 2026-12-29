@@ -17,9 +17,10 @@ import { checkConnection, runSchedules } from "../lib/publish";
 import { checkYouTube, runYouTube } from "../lib/publish-youtube";
 import { coverFile, readVideo, readYoutube, uploadPath } from "../lib/references";
 import { renderReel, sceneSeconds } from "../lib/render";
+import { readScript, USUAL } from "../lib/script";
 import { hasKey, pool } from "../lib/services";
-import { addCharacter, chooseCharacter, getCast, getCharacter, getProfile, getReel, getReferences, getScenes, insertScenes, pickMoving, recordAsset, setStatus, speakersOf, touch, wantedClips } from "../lib/studio";
-import type { Character, Concept, Job, Reel, Scene, VideoStyle } from "../lib/types";
+import { addCharacter, chooseCharacter, clipQuality, getCast, getCharacter, getProfile, getReel, getReferences, getScenes, insertScenes, pickMoving, recordAsset, requestRender, setStatus, speakersOf, touch, UserError, wantedClips } from "../lib/studio";
+import type { Character, Concept, Job, OwnScript, Reel, Scene, VideoStyle } from "../lib/types";
 import { castingVoices, matchVoice } from "../lib/voice";
 
 const me = randomUUID();
@@ -58,7 +59,7 @@ async function savePicture(job: Job, reel: Reel, s: Scene, file: string, by: str
 
 /** The same with Nano Banana 3: characters one by one, because each needs two pictures, then three scenes at a time. */
 async function pictureOnline(job: Job, characters: Character[], scenes: Scene[], instruction: string) {
-  const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = styleOf(reel)?.look ?? null;
+  const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = lookOf(reel);
   for (const [i, c] of characters.entries()) {
     progress(job, `Drawing character ${i + 1} of ${characters.length}`);
     await drawOnline(job.user_id, c);
@@ -82,8 +83,8 @@ async function drawOnline(u: string, c: Character, on: (step: "mouth" | "retry")
 
 /** Draws missing characters and scene pictures. Each is saved as it finishes, so a retry only makes the rest. */
 async function pictureMissing(job: Job, characters: Character[], scenes: Scene[], instruction = "") {
-  if (pictureMaker(job.user_id) === "google") return pictureOnline(job, characters, scenes, instruction);
-  const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = styleOf(reel)?.look ?? null;
+  if (pictureMaker(job.user_id, getReel(job.user_id, job.subject)?.picture_maker) === "google") return pictureOnline(job, characters, scenes, instruction);
+  const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = lookOf(reel);
   const files = new Map(scenes.map((s) => [s.id, `${reel.id}-p-${randomUUID().slice(0, 8)}.png`]));
   const total = characters.length + scenes.length;
   const saves: Promise<void>[] = [];
@@ -108,6 +109,8 @@ async function pictureMissing(job: Job, characters: Character[], scenes: Scene[]
   if (made < total) throw new Error("Some pictures weren't made. Render again to make the rest.");
 }
 
+/** The art style: the one chosen for this Reel, or the reference's. */
+const lookOf = (reel: Reel) => reel.look ?? styleOf(reel)?.look ?? null;
 const styleOf = (reel: Reel) => (reel.reference ? JSON.parse(reel.reference) as VideoStyle & { title: string } : null);
 const faceFiles = (id: string) => ({ closed: `character-${id}-closed.png`, open: `character-${id}-open.png` });
 const characterTask = (c: Character) => ({
@@ -147,22 +150,28 @@ async function studyVideo(u: string, job: Job) {
 const cleanTags = (tags: string[]) => JSON.stringify(tags.map((h) => h.replace(/^#+|\s+/g, "")).filter(Boolean).slice(0, 5));
 
 /** Splits the user's own script into scenes and casts it. Nothing is drawn until they render. */
-async function castOwnScript(u: string, job: Job, reel: Reel, script: string) {
+async function castOwnScript(u: string, job: Job, reel: Reel, input: Partial<OwnScript> & { script: string }) {
   progress(job, "Claude is planning the characters and scenes");
-  const voices = await castingVoices(u), style = styleOf(reel);
-  const s = await castScript(getProfile(u), script, reel.character_id ? reel.character_brief : null, voices, style);
+  const own = { ...USUAL, ...input }, { pieces, speakers } = readScript(own.script, own.aloud), voices = await castingVoices(u), style = styleOf(reel);
+  // Reels started before each speaker had choices of their own could only use one character for everything.
+  const parts = speakers.map((s) => own.cast.find((c) => c.name === s.name) ?? { name: s.name, character: reel.character_id, brief: "", voice: reel.character_id ? reel.voice : "" });
+  const s = await castScript(getProfile(u), pieces, parts.map((c) => ({ name: c.name, brief: (c.character && getCharacter(u, c.character)?.brief) || c.brief || null, voice: c.voice || null })),
+    voices, style, { pace: own.pace, acting: own.acting, labels: own.labels, look: reel.look ?? "", wishes: own.wishes });
+  const cast = s.cast.map((c) => {
+    const mine = c.plays.map((i) => parts[i]), looks = mine.find((x) => x.character || x.brief), brief = (looks?.brief || c.brief).trim().replace(/[\s.]+$/, "").slice(0, 400);
+    const known = looks?.character ? getCharacter(u, looks.character) : undefined;
+    return { id: newId(), name: c.name, known, brief: known?.brief ?? brief, voice: mine.find((x) => x.voice)?.voice ?? matchVoice(voices, c.voice) };
+  });
+  const notRead = pieces.filter((x) => x.kind !== "spoken").map((x) => x.text), clips = hasKey(u, "pruna") ? own.clips ?? wantedClips(u) : 0;
   db.transaction(() => {
     db.prepare("DELETE FROM reel_cast WHERE reel_id = ?").run(reel.id);
-    const cast = s.cast.map((c, position) => {
-      const id = newId();
-      db.prepare("INSERT INTO reel_cast (id, reel_id, position, name, character_id, voice) VALUES (?,?,?,?,?,?)")
-        .run(id, reel.id, position, c.name, addCharacter(u, c.brief.trim().replace(/[\s.]+$/, "").slice(0, 400), style?.look), matchVoice(voices, c.voice));
-      return { id, name: c.name.toLowerCase() };
-    });
+    // Two speakers can share one finished character, but a new one is drawn for each.
+    cast.forEach((c, position) => db.prepare("INSERT INTO reel_cast (id, reel_id, position, name, character_id, voice) VALUES (?,?,?,?,?,?)")
+      .run(c.id, reel.id, position, c.name, c.known?.id ?? addCharacter(u, c.brief, lookOf(reel)), c.voice));
     db.prepare("UPDATE reels SET title = ?, caption = ?, hashtags = ?, left_out = ?, character_brief = ? WHERE id = ?")
-      .run(s.title, s.caption, cleanTags(s.hashtags), JSON.stringify(s.leftOut), s.cast.map((c) => `${c.name}: ${c.brief}`).join("; ") || reel.character_brief, reel.id);
-    insertScenes(reel.id, pickMoving(s.scenes, wantedClips(u)).map(({ speaker, ...x }) => ({ ...x, prop_svg: null, cast_id: (cast.find((c) => c.name === speaker?.toLowerCase()) ?? cast[0])?.id ?? null })));
-    recordAsset(u, reel.id, "script", "Written by you", "Yours", script);
+      .run(s.title, s.caption, cleanTags(s.hashtags), JSON.stringify(notRead), cast.map((c) => `${c.name}: ${c.brief}`).join("; "), reel.id);
+    insertScenes(reel.id, pickMoving(s.scenes, clips).map(({ member, ...x }) => ({ ...x, prop_svg: null, cast_id: cast[member].id })));
+    recordAsset(u, reel.id, "script", "Written by you", "Yours", own.script);
     recordAsset(u, reel.id, "scene plan and caption", MODEL, CLAUDE_TERMS, JSON.stringify(s));
     if (style) recordAsset(u, reel.id, "style reference", style.title, "Style only, nothing copied", reel.reference!);
   })();
@@ -188,7 +197,7 @@ async function work(job: Job) {
   if (!reel) return;
   const pictures = reel.style === "pictures";
 
-  if (job.kind === "script" && input.script) return castOwnScript(u, job, reel, input.script);
+  if (job.kind === "script" && input.script) return castOwnScript(u, job, reel, input);
 
   if (job.kind === "script") {
     progress(job, "Claude is writing the script");
@@ -232,7 +241,7 @@ async function work(job: Job) {
     if (pictures) { if (undrawn.length + missing.length) await pictureMissing(job, undrawn, missing); }
     else if (!reel.character_svg || missing.length) await drawMissing(job, !reel.character_svg, missing);
     const seconds = sceneSeconds(voice.takes);
-    const clipNote = pictures && hasKey(u, "pruna") ? await makeClips(u, reel.id, getScenes(reel.id), seconds, profile.clip_quality, (t) => progress(job, t),
+    const clipNote = pictures && hasKey(u, "pruna") ? await makeClips(u, reel.id, getScenes(reel.id), seconds, clipQuality(u, reel), (t) => progress(job, t),
       (s, file) => recordAsset(u, reel.id, `video clip for scene ${s.position + 1}`, CLIP_NAME, CLIP_LICENSE, file)) : null;
     const fresh = getReel(u, reel.id)!, drawn = speakers.map((s) => (pictures ? getCharacter(u, s.characterId!)! : null));
     const { file, checks } = await renderReel(fresh, getScenes(reel.id), drawn, voice.takes, [voice.license, ...(clipNote ? [clipNote] : [])], (t) => progress(job, t));
@@ -246,6 +255,14 @@ async function work(job: Job) {
   }
 }
 
+/** For "Plan and render". If it can't start, for example because of the monthly limit, the plan is there and says why. */
+function startRender(job: Job) {
+  try { requestRender(job.user_id, job.subject); } catch (e) {
+    if (!(e instanceof UserError)) console.error("[worker] render after planning:", e);
+    db.prepare("UPDATE reels SET error = ? WHERE id = ?").run(e instanceof UserError ? e.message : "The video couldn't be started. Render it from here.", job.subject);
+  }
+}
+
 /** Writing with Claude doesn't have to wait behind half an hour of drawing, so it has its own line. */
 const WRITING = "('concepts','script','caption','reference')";
 
@@ -256,6 +273,7 @@ async function jobs(which: "IN" | "NOT IN") {
     try {
       await work(job);
       db.prepare("UPDATE jobs SET status = 'done' WHERE id = ?").run(job.id);
+      if (job.kind === "script" && (JSON.parse(job.payload) as Partial<OwnScript>).render) startRender(job);
     } catch (e) {
       const message = e instanceof ShownError ? e.message : `Something went wrong: ${(e as Error).message}`;
       if (!(e instanceof ShownError)) console.error(`[worker] ${job.kind} failed:`, e);

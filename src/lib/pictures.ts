@@ -19,10 +19,12 @@ export const picturesInstalled = () => existsSync(PYTHON) && existsSync(path.joi
 /** Characters are always cut out on this Mac, whoever drew them. */
 const canCut = () => existsSync(PYTHON);
 
-/** Who draws for this user. Without either, the app falls back to drawings by Claude. */
-export function pictureMaker(u: string): "google" | "mac" | null {
-  const wanted = (db.prepare("SELECT picture_maker AS m FROM profiles WHERE user_id = ?").get(u) as { m: string } | undefined)?.m;
-  const google = hasKey(u, "google") && canCut(), mac = picturesInstalled();
+/** Which of the two could draw for this user. */
+export const pictureMakers = (u: string) => ({ google: hasKey(u, "google") && canCut(), mac: picturesInstalled() });
+/** Who draws for this user, or for a Reel with its own choice. Without either, the app falls back to drawings by Claude. */
+export function pictureMaker(u: string, choice?: "google" | "mac" | null): "google" | "mac" | null {
+  const wanted = choice ?? (db.prepare("SELECT picture_maker AS m FROM profiles WHERE user_id = ?").get(u) as { m: string } | undefined)?.m;
+  const { google, mac } = pictureMakers(u);
   return google && (wanted === "google" || !mac) ? "google" : mac ? "mac" : null;
 }
 
