@@ -1,13 +1,14 @@
 # Reels Studio
 
-Makes short Reels about any topic, from Claude's ideas or your own script, without showing you on camera. You review them, and it posts them to Instagram and YouTube Shorts at the time you pick. It runs on your Mac, and Claude is the only online AI service it uses.
+Makes short Reels about any topic, from Claude's ideas or your own script, without showing you on camera. You review them, and it posts them to Instagram and YouTube Shorts at the time you pick. It runs on your Mac. Claude writes, and you can add ElevenLabs, Google and Pruna for a better voice, pictures and video clips.
 
 | Part | Made by |
 | --- | --- |
 | Ideas, scripts, captions | Claude (`claude-opus-5-6`) |
-| Your character and the scene pictures | FLUX.2 klein, on your Mac, at no cost |
+| Your character and the scene pictures | Nano Banana 3 by Google, about $0.04 each. Without a key: FLUX.2 klein, on your Mac, at no cost |
+| Video clips from chosen pictures | P-Video-2-Pro by Pruna, $0.025 to $0.075 a second. Without a key: a moving camera over the picture |
+| Voice | ElevenLabs v4, one credit a character. Without a key: the voices built into macOS |
 | Drawings, if you have no character | Claude |
-| Voice | The voices built into macOS |
 | Beat, animation, captions, video file | This app, on your Mac |
 
 ## Start
@@ -22,24 +23,31 @@ Open http://127.0.0.1:4310. You need macOS and Node 22.12 or later.
 ## Set up
 
 1. **Settings, Your Reels.** Fill in your niche, voice, timezone and usual posting time.
-2. **Settings, Claude.** Paste an API key from https://platform.claude.com and set a monthly limit. The API is billed separately from a Claude subscription.
-3. **Settings, Character.** Describe the character that talks in all your Reels. Making it takes a few minutes, once.
-4. **Settings, Instagram.** Paste the access token from your Meta app (Instagram API, "API setup with Unified login"). It needs a professional Instagram account and permission to publish content.
-5. **Settings, YouTube Shorts.** Open https://console.cloud.google.com/auth/overview/personal with the Google account that owns your channel, choose **Desktop app** and continue. Copy the client ID and secret into the app (Google shows the secret only once), turn on **YouTube Data API v3** in the same project, then sign in. A personal project needs no review by Google, and only your own account can use it.
+2. **Settings, Budget.** Set one monthly limit for Claude, Google and Pruna together. Your ElevenLabs plan is billed separately.
+3. **Settings, AI services.** Paste the keys. Only Claude is required.
+   - **Claude:** https://platform.claude.com. The API is billed separately from a Claude subscription.
+   - **ElevenLabs:** https://elevenlabs.io/app/developers/api-keys. The key needs access to Text to Speech, and to read Voices and User.
+   - **Google:** https://aistudio.google.com/api-keys. Billing must be on.
+   - **Pruna:** https://dashboard.pruna.ai.
+4. **Settings, Character.** Describe the character that talks in all your Reels, or choose one you already have. Without one, Claude draws simple pictures and nothing becomes a video clip.
+5. **Settings, Instagram.** Paste the access token from your Meta app (Instagram API, "API setup with Unified login"). It needs a professional Instagram account and permission to publish content.
+6. **Settings, YouTube Shorts.** Open https://console.cloud.google.com/auth/overview/personal with the Google account that owns your channel, choose **Desktop app** and continue. Copy the client ID and secret into the app (Google shows the secret only once), turn on **YouTube Data API v3** in the same project, then sign in. A personal project needs no review by Google, and only your own account can use it.
 
 Without Instagram connected, the app reminds you at the chosen time and gives you the video and caption to post by hand.
 
-## Install the picture maker
+## Install the on-Mac picture maker
 
 ```bash
 npm run setup:pictures
 ```
 
-This downloads about 6 GB into `.image-ai` and needs an Apple silicon Mac with 16 GB of memory and Python 3.11 or later. Without it, Claude draws the pictures. FLUX.2 klein 4B is under the Apache 2.0 license, which allows commercial use.
+This downloads about 6 GB into `.image-ai` and needs an Apple silicon Mac with 16 GB of memory and Python 3.11 or later. Nano Banana 3 needs it too, because characters are always cut out of their background on your Mac. Without it, Claude draws the pictures. FLUX.2 klein 4B is under the Apache 2.0 license, which allows commercial use.
 
 ## Make a Reel
 
 Get ideas, choose one, edit the script, render, watch, approve, schedule. "Regenerate with Claude" redoes one scene's text, one drawing, the character or the caption. Any change after approval needs a new approval.
+
+Each scene has a switch for a video clip. The app turns on the opening and the key moments, as many as you chose in Settings. Before you render, the Reel's page shows what it will cost. Recordings, pictures and clips are kept, so a new render only pays for what changed. "New voice take" and "New clip" make another version.
 
 ### Instagram and YouTube together
 
@@ -49,7 +57,7 @@ The app uploads to YouTube 5 minutes early as a private video with a time set, a
 
 ### From your own script
 
-Open Reels, **Use my own script**, and paste it. Claude splits it into scenes and creates up to three characters, each with its own voice. The words are read exactly as written. Speaker names (`Robot:`), headings and notes in brackets guide the scenes and aren't read. Check the plan, then render. Drawing takes about 5 minutes for each character and 3 minutes for each scene.
+Open Reels, **Use my own script**, and paste it. Claude splits it into scenes and creates up to three characters, each with its own voice. The words are read exactly as written. Speaker names (`Robot:`), headings and notes in brackets guide the scenes and aren't read. Check the plan, then render. With Nano Banana 3, a one-minute Reel takes about 5 minutes. On your Mac, drawing takes about 5 minutes for each character and 3 minutes for each scene.
 
 ### Reference videos
 
@@ -60,18 +68,20 @@ On the same page, add a video whose style you like. From a file (MP4, MOV or Web
 - The Mac must be awake with the app running at posting time. Up to 60 minutes late it still posts. After that it marks the post as missed.
 - Instagram gives up on videos that take it more than about 30 seconds to process. So the app uploads Reels over 25 seconds at 720 pixels wide and Reels over 65 seconds at 540, and goes one size smaller if that still fails. Your saved video stays 1080 wide. Around 60 seconds or less is the safest length.
 - "Scheduled in this app" means only this app knows about it. "Published on Instagram" appears only after Instagram confirms.
-- Check the license of the macOS voices before using them on a business account. The app shows this warning on every Reel.
+- Apple licenses the macOS voices for personal, non-commercial use. The app shows a warning on every Reel that uses one. ElevenLabs' paid plans allow commercial use.
 - Posts are sent with Instagram's AI label and YouTube's altered or synthetic content label on.
 - YouTube makes you say whether a video is made for kids. The app asks each time you schedule one.
-- The monthly limit is checked before each request, so the last one can go slightly over. Costs shown are estimates.
+- The monthly limit is checked before each request. Pictures and clips stop before the limit. The last Claude request can go slightly over. Costs shown are the app's own estimates.
+- If Pruna declines or fails a clip, the scene uses its still picture and the Reel says so.
+- Pruna requires a clear AI label on posts. The app sets it on Instagram and YouTube. If you post by hand, set it yourself.
 - If a safety check declines a request, Anthropic may answer it with another Claude model (`fallbacks` in `src/lib/claude.ts`). Claude Opus 5.6 requires 30-day data retention at Anthropic.
 
 ## Data
 
-Everything is in `.data/`: the database, videos and the encryption key. The Claude key, Instagram token and YouTube sign-in are stored encrypted. Don't share that folder.
+Everything is in `.data/`: the database, videos and the encryption key. All keys, the Instagram token and the YouTube sign-in are stored encrypted. Don't share that folder.
 
 ## Code
 
 - `src/app`: screens and server actions
 - `src/worker`: runs rendering, writing and posting in the background
-- `src/lib`: `claude.ts` writes and draws, `render.ts` makes the video, `publish.ts` posts to Instagram, `publish-youtube.ts` posts to YouTube, `studio.ts` holds the rules
+- `src/lib`: `claude.ts` writes and draws, `elevenlabs.ts` and `narrate.ts` speak, `google.ts` and `pictures.ts` make pictures, `pruna.ts` and `clips.ts` make video clips, `budget.ts` keeps the limit, `render.ts` makes the video, `publish.ts` posts to Instagram, `publish-youtube.ts` posts to YouTube, `studio.ts` holds the rules

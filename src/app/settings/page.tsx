@@ -1,14 +1,18 @@
 import type { Metadata } from "next";
 import { currentUserId, db } from "@/lib/db";
-import { spentThisMonth } from "@/lib/claude";
+import { spentBy } from "@/lib/budget";
+import { creditsLeft, voiceAccount } from "@/lib/elevenlabs";
+import { picturesInstalled } from "@/lib/pictures";
+import { hasKey as hasService } from "@/lib/services";
 import { activeCharacter, getProfile } from "@/lib/studio";
-import { matchVoice, voiceProvider } from "@/lib/voice";
+import { formatTime } from "@/lib/time";
+import { matchVoice, voicesFor } from "@/lib/voice";
 import { getYouTube } from "@/lib/youtube-account";
-import { deleteEverything, disconnectInstagram, removeClaudeKey, removeYouTube } from "../actions";
+import { deleteEverything, disconnectInstagram, refreshElevenLabs, removeClaudeKey, removeService, removeYouTube } from "../actions";
 import { Icon } from "../icons";
 import { Act } from "../ui";
 import { CharacterCard } from "./character";
-import { ClaudeForm, InstagramForm, ProfileForm, YouTubeForm } from "./forms";
+import { BudgetForm, ClaudeForm, ElevenLabsForm, GoogleForm, InstagramForm, ProfileForm, PrunaForm, YouTubeForm } from "./forms";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -27,13 +31,17 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const user = db.prepare("SELECT * FROM users WHERE id = ?").get(u) as { timezone: string; monthly_limit_usd: number; claude_key_enc: string | null };
   const ig = db.prepare("SELECT username, status, last_error FROM instagram_accounts WHERE user_id = ?").get(u) as { username: string; status: string; last_error: string | null } | undefined;
   const zones = [...new Set([user.timezone, "UTC", ...Intl.supportedValuesOf("timeZone")])];
-  const voices = await voiceProvider.list(), profile = getProfile(u);
+  const profile = getProfile(u), voices = await voicesFor(u, [profile.voice]);
   const hasKey = !!user.claude_key_enc || !!process.env.ANTHROPIC_API_KEY || !!process.env.ANTHROPIC_AUTH_TOKEN;
-  const spent = `$${spentThisMonth(u).toFixed(2)}`, limit = `$${user.monthly_limit_usd.toFixed(2)}`;
+  const costs = spentBy(u), spent = `$${costs.reduce((n, c) => n + c.usd, 0).toFixed(2)}`;
+  const eleven = voiceAccount(u), left = eleven && creditsLeft(eleven.info), google = hasService(u, "google"), pruna = hasService(u, "pruna");
+  const on = [hasKey && "Claude", eleven && "ElevenLabs", google && "Nano Banana", pruna && "Pruna"].filter(Boolean);
+  const limit = `$${user.monthly_limit_usd.toFixed(2)}`;
   const parts = [
     ["reels", "Your Reels", profile.niche ? "Niche, style and voice" : "Add your niche"],
     ["character", "Character", activeCharacter(u) ? "Your own" : "Drawn by Claude"],
-    ["claude", "Claude", hasKey ? `${spent} of ${limit} used` : "Key needed"],
+    ["budget", "Budget", `${spent} of ${limit} used`],
+    ["services", "AI services", on.length === 4 ? "All 4 connected" : !hasKey ? "Claude key needed" : `${on.length} of 4 connected`],
     ["instagram", "Instagram", ig?.status === "connected" ? `@${ig.username}` : ig ? "Reconnect needed" : "Not connected"],
     ["youtube", "YouTube Shorts", yt?.status === "connected" ? yt.channel_title : yt ? "Reconnect needed" : "Not connected"],
     ["data", "Your data", "Stored on this Mac"],
@@ -54,13 +62,48 @@ export default async function Settings({ searchParams }: { searchParams: Promise
             <h2 id="character-title">Character</h2>
             <CharacterCard />
           </section>
-          <section id="claude" aria-labelledby="claude-title">
-            <h2 id="claude-title">Claude</h2>
+          <section id="budget" aria-labelledby="budget-title">
+            <h2 id="budget-title">Budget</h2>
             <div className="card stack">
-              <p>Claude writes and regenerates the scripts and captions, and draws the pictures if you have no character. Everything else is made on this Mac, so it costs nothing.</p>
-              <p>You&apos;ve used about <strong>{spent}</strong> of {limit} this month.</p>
-              <ClaudeForm saved={!!user.claude_key_enc} limit={user.monthly_limit_usd} />
+              <p>One limit for everything billed per use. The app shows what a Reel will cost before you render it, and stops at the limit.</p>
+              <dl className="sums">
+                {costs.map((c) => [<dt key={c.service}>{c.service}</dt>, <dd key={`${c.service}$`}>${c.usd.toFixed(2)}</dd>])}
+                <dt className="total">This month</dt><dd className="total">{spent} of {limit}</dd>
+              </dl>
+              <BudgetForm limit={user.monthly_limit_usd} />
+              <p className="quiet small">These are the app&apos;s own estimates. Your ElevenLabs plan is billed separately and isn&apos;t part of this limit. Set a limit with each provider too, as a second safety net.</p>
+            </div>
+          </section>
+          <section id="services" aria-labelledby="services-title">
+            <h2 id="services-title">AI services</h2>
+            <div className="card stack service" id="claude">
+              <h3>Claude: scripts and captions</h3>
+              <p>Writes and regenerates the scripts and captions, and plans the scenes. Also draws the pictures if you have no character. Get a key at <a href="https://platform.claude.com" target="_blank" rel="noreferrer">platform.claude.com</a>.</p>
+              <ClaudeForm saved={!!user.claude_key_enc} />
               {user.claude_key_enc && <Act action={removeClaudeKey} look="plain danger flush" confirm={{ title: "Remove your Claude key?", body: "Claude can't write or draw until you add a key again.", yes: "Remove" }}>Remove key</Act>}
+            </div>
+            <div className="card stack service" id="elevenlabs">
+              <h3>ElevenLabs: voice</h3>
+              {eleven ? (
+                <p>{eleven.info.voices.length} voices{left !== null && <>, <strong>{left.toLocaleString("en")}</strong> of {eleven.info.limit!.toLocaleString("en")} credits left</>}. One credit is one spoken character. Unchanged scenes are never recorded twice.</p>
+              ) : <p>Natural voices, with captions timed to every word. Without it, the app uses the voices built into macOS, which are for non-commercial use. Create a key under <a href="https://elevenlabs.io/app/developers/api-keys" target="_blank" rel="noreferrer">Developers, API Keys</a> with access to Text to Speech, and to read Voices and User.</p>}
+              <ElevenLabsForm saved={!!eleven} />
+              {!eleven && <p className="quiet small">Saving speaks one short word as a test, which uses about 6 credits.</p>}
+              {eleven && <div className="row"><Act action={refreshElevenLabs}>Refresh voices</Act><span className="quiet small">Checked {formatTime(eleven.at, user.timezone)}</span></div>}
+              {eleven && <Act action={removeService.bind(null, "elevenlabs")} look="plain danger flush" confirm={{ title: "Remove your ElevenLabs key?", body: "Reels that use an ElevenLabs voice can't be rendered until you add a key again or pick another voice.", yes: "Remove" }}>Remove key</Act>}
+            </div>
+            <div className="card stack service" id="google">
+              <h3>Nano Banana 3: pictures</h3>
+              <p>Google&apos;s image model draws the scenes and characters, about $0.04 a picture. Get a key at <a href="https://aistudio.google.com/api-keys" target="_blank" rel="noreferrer">Google AI Studio</a>. It needs billing turned on.{picturesInstalled() && " Without it, pictures are made on this Mac for free."}</p>
+              <GoogleForm saved={google} maker={profile.picture_maker} mac={picturesInstalled()} />
+              {google && <Act action={removeService.bind(null, "google")} look="plain danger flush" confirm={{ title: "Remove your Google key?", body: "New pictures will be made on this Mac instead.", yes: "Remove" }}>Remove key</Act>}
+            </div>
+            <div className="card stack service" id="pruna">
+              <h3>Pruna: video clips</h3>
+              <p>P-Video-2-Pro brings chosen scenes to life. Claude picks the opening and the key moments, and you can change that for each scene. Get a key at <a href="https://dashboard.pruna.ai" target="_blank" rel="noreferrer">dashboard.pruna.ai</a>.</p>
+              <PrunaForm saved={pruna} clips={profile.clips} quality={profile.clip_quality} />
+              <p className="quiet small">Clips are 5 to 15 seconds long. Pruna requires an AI label on posts with them. The app always sets it on Instagram and YouTube.</p>
+              {pruna && <Act action={removeService.bind(null, "pruna")} look="plain danger flush" confirm={{ title: "Remove your Pruna key?", body: "Scenes without a finished clip will use their still picture.", yes: "Remove" }}>Remove key</Act>}
             </div>
           </section>
           <section id="instagram" aria-labelledby="instagram-title">

@@ -1,5 +1,5 @@
-"""Makes pictures with FLUX.2 klein on this Mac. The app starts it with a list of tasks on stdin
-and reads one JSON line per finished task from stdout. It never goes online."""
+"""Makes pictures with FLUX.2 klein on this Mac, and cuts characters out of their background. The app starts it
+with a list of tasks on stdin and reads one JSON line per finished task from stdout. It never goes online."""
 import gc
 import json
 import os
@@ -83,12 +83,13 @@ def cut(closed_path, open_path, closed_out, open_out):
 def main():
     job = json.load(sys.stdin)
     parent = os.getppid()
-    import mlx.core as mx
-    from mflux.models.flux2.variants import Flux2Klein, Flux2KleinEdit
-
     loaded = {}
 
-    def model(kind):
+    def model(editing):
+        # Imported here because cutting out a character doesn't need the model.
+        import mlx.core as mx
+        from mflux.models.flux2.variants import Flux2Klein, Flux2KleinEdit
+        kind = Flux2KleinEdit if editing else Flux2Klein
         # Drawing from a reference needs the other variant. Only one is kept in memory; loading takes about a second.
         if kind not in loaded:
             loaded.clear()
@@ -101,7 +102,7 @@ def main():
         if os.getppid() != parent:
             sys.exit("the app was closed")
         extra = {"image_paths": refs} if refs else {}
-        picture = model(Flux2KleinEdit if refs else Flux2Klein).generate_image(
+        picture = model(bool(refs)).generate_image(
             seed=seed, prompt=prompt, width=width, height=height, num_inference_steps=4, **extra
         )
         picture.save(path=out, overwrite=True)
@@ -110,6 +111,10 @@ def main():
         print("@" + json.dumps(event), flush=True)
 
     for task in job["tasks"]:
+        if task["kind"] == "cut":
+            cut(task["raw"], task["raw_open"], task["closed"], task["open"])
+            say(done=task["id"])
+            continue
         if task["kind"] == "picture":
             make(task["prompt"], task["out"], task["seed"], 720, 1280)
         else:

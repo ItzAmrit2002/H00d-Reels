@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { currentUserId, db } from "@/lib/db";
-import { picturesInstalled } from "@/lib/pictures";
+import { pictureMaker } from "@/lib/pictures";
 import { activeCharacter, getProfile, getReferences, lastJob } from "@/lib/studio";
 import type { VideoStyle } from "@/lib/types";
 import { deleteReference, followReference, retryReference } from "../actions";
@@ -15,7 +15,7 @@ const NOTES: [keyof VideoStyle, string][] = [["pacing", "Pacing"], ["structure",
 
 export default function New() {
   const u = currentUserId(), user = db.prepare("SELECT claude_key_enc FROM users WHERE id = ?").get(u) as { claude_key_enc: string | null };
-  const hasKey = !!user.claude_key_enc || !!process.env.ANTHROPIC_API_KEY || !!process.env.ANTHROPIC_AUTH_TOKEN;
+  const maker = pictureMaker(u), hasKey = !!user.claude_key_enc || !!process.env.ANTHROPIC_API_KEY || !!process.env.ANTHROPIC_AUTH_TOKEN;
   const refs = getReferences(u).map((r) => ({ ...r, job: lastJob(`ref:${r.id}`) }));
   const busy = refs.some((r) => r.job && ["queued", "running"].includes(r.job.status));
   return (
@@ -24,9 +24,9 @@ export default function New() {
       <Link href="/" className="up"><Icon name="back" />Reels</Link>
       <h1>Use your script</h1>
       {!hasKey && <div className="card empty"><p>Claude plans the characters and scenes, so it needs your API key first.</p><Link className="button primary" href="/settings#claude">Add your key</Link></div>}
-      {!picturesInstalled() && <div className="card"><p>This needs the picture maker. The README explains how to install it.</p></div>}
+      {!maker && <div className="card"><p>This needs the picture maker. The README explains how to install it.</p></div>}
       <ScriptForm
-        rate={getProfile(u).voice_rate} mine={activeCharacter(u)?.brief ?? null} ready={hasKey && picturesInstalled()}
+        rate={getProfile(u).voice_rate} mine={activeCharacter(u)?.brief ?? null} ready={hasKey && !!maker}
         references={refs.filter((r) => r.style).map((r) => ({ id: r.id, title: r.title }))} usual={refs.find((r) => r.active)?.id ?? ""}
       />
       <section aria-labelledby="refs">

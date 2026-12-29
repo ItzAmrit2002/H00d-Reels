@@ -1,18 +1,22 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { redrawCast, render, rewrite, saveReel, schedule } from "@/app/actions";
+import { another, redrawCast, render, rewrite, saveReel, schedule } from "@/app/actions";
 import { dropDraft, getDraft, keepDraft, useHasDraft } from "@/app/drafts";
 import { Icon } from "@/app/icons";
 import { useAction } from "@/app/ui";
-import { VoiceOptions } from "@/app/voices";
+import { VoiceSelect } from "@/app/voices";
 import type { Places } from "@/lib/types";
 
 interface Props {
   reel: { id: string; title: string; caption: string; hashtags: string; voice: string; stored_voice: string; voice_rate: number; music: boolean; character: string; character_svg: string | null; character_picture: string | null; pictures: boolean };
   cast: { id: string; name: string; brief: string; voice: string; picture: string | null }[];
-  scenes: { id: string; who: string | null; narration: string; on_screen_text: string; prop: string; svg: string | null; picture: string | null; color: string }[];
-  voices: { name: string; locale: string }[];
+  scenes: { id: string; who: string | null; narration: string; on_screen_text: string; prop: string; svg: string | null; picture: string | null; color: string; animate: boolean; clip: boolean; spoken: boolean }[];
+  voices: { name: string; locale: string; label?: string; preview?: string | null }[];
+  /** Dollars per second of AI video, or nothing if Pruna isn't connected. */
+  clipCost: number | null;
+  /** Pictures come from Nano Banana 3, so they're quick. */
+  online: boolean;
   disabled: boolean;
   needsRender: boolean;
 }
@@ -21,8 +25,8 @@ interface Props {
 const Drawing = ({ svg, picture, alt, color }: { svg: string | null; picture?: string | null; alt: string; color: string }) =>
   picture ? <img className="photo" src={picture} alt={alt} /> : svg ? <img src={`data:image/svg+xml,${encodeURIComponent(svg)}`} alt={alt} style={{ background: color }} /> : <span className="undrawn" style={{ background: color }}><b>Made when you render</b></span>;
 
-export function Editor({ reel, cast, scenes, voices, disabled, needsRender }: Props) {
-  const saved = { title: reel.title, caption: reel.caption, hashtags: reel.hashtags, voice: reel.voice, voice_rate: reel.voice_rate, music: reel.music, scenes: scenes.map(({ id, narration, on_screen_text }) => ({ id, narration, on_screen_text })), cast: cast.map(({ id, brief, voice }) => ({ id, brief, voice })) };
+export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled, needsRender }: Props) {
+  const saved = { title: reel.title, caption: reel.caption, hashtags: reel.hashtags, voice: reel.voice, voice_rate: reel.voice_rate, music: reel.music, scenes: scenes.map(({ id, narration, on_screen_text, animate }) => ({ id, narration, on_screen_text, animate })), cast: cast.map(({ id, brief, voice }) => ({ id, brief, voice })) };
   const [clean, setClean] = useState(() => JSON.stringify(saved));
   // Brings back edits you left on this Reel, unless it has changed since.
   const [form, setForm] = useState(() => getDraft<typeof saved>(reel.id, clean) ?? saved);
@@ -65,7 +69,7 @@ export function Editor({ reel, cast, scenes, voices, disabled, needsRender }: Pr
             <div>
               <h3 id={`cast-${c.id}`}>{c.name}</h3>
               <label>Looks like<textarea rows={2} value={form.cast[i].brief} maxLength={400} disabled={off} onChange={(e) => setCast(i, { brief: e.target.value })} /></label>
-              <label>Voice<select value={form.cast[i].voice} disabled={off} onChange={(e) => setCast(i, { voice: e.target.value })}><VoiceOptions voices={voices} /></select></label>
+              <VoiceSelect voices={voices} value={form.cast[i].voice} disabled={off} onChange={(voice) => setCast(i, { voice })} />
               {c.picture && <button type="button" className="plain flush" disabled={off} onClick={() => after(() => redrawCast(reel.id, c.id))}>Draw again when I render</button>}
             </div>
           </li>
@@ -77,7 +81,13 @@ export function Editor({ reel, cast, scenes, voices, disabled, needsRender }: Pr
               <h3 id={`scene-${s.id}`}>Scene {i + 1}{s.who && cast.length > 1 && `, ${s.who}`}</h3>
               <label>Narration<textarea rows={2} value={form.scenes[i].narration} maxLength={600} disabled={off} onChange={(e) => setScene(i, { narration: e.target.value })} /></label>
               <label>On screen<input value={form.scenes[i].on_screen_text} maxLength={60} disabled={off} onChange={(e) => setScene(i, { on_screen_text: e.target.value })} /></label>
-              {tools(s.id, [["New text", () => again("text", s.id)], [reel.pictures ? "New picture, 2 minutes" : "New drawing", () => again("drawing", s.id)]])}
+              {clipCost !== null && (
+                <label className="tick">{s.clip && form.scenes[i].animate ? "AI video clip, ready" : `AI video clip, about $${(clipCost * Math.min(15, Math.max(5, Math.ceil((form.scenes[i].narration.length / 14 + 0.3) / 1.2)))).toFixed(2)}`}
+                  <input type="checkbox" role="switch" checked={form.scenes[i].animate} disabled={off} onChange={(e) => setScene(i, { animate: e.target.checked })} /></label>
+              )}
+              {tools(s.id, [["New text", () => again("text", s.id)], [!reel.pictures ? "New drawing" : online ? "New picture, $0.04" : "New picture, 2 minutes", () => again("drawing", s.id)],
+                ...(s.spoken ? [["New voice take", () => after(() => another(reel.id, s.id, "voice"))] as [string, () => void]] : []),
+                ...(s.clip ? [["New clip", () => after(() => another(reel.id, s.id, "clip"))] as [string, () => void]] : [])])}
             </div>
           </li>
         ))}
@@ -98,7 +108,7 @@ export function Editor({ reel, cast, scenes, voices, disabled, needsRender }: Pr
       <fieldset disabled={off}>
         <legend>Sound</legend>
         <div className="pair">
-          {!cast.length && <label>Voice<select value={form.voice} onChange={(e) => set({ voice: e.target.value })}><VoiceOptions voices={voices} /></select></label>}
+          {!cast.length && <VoiceSelect voices={voices} value={form.voice} disabled={off} onChange={(voice) => set({ voice })} />}
           <label>Speed, words a minute<input type="number" min={120} max={320} step={5} value={form.voice_rate} onChange={(e) => set({ voice_rate: Number(e.target.value) })} /></label>
         </div>
         <label className="tick">Add an original beat<input type="checkbox" role="switch" checked={form.music} onChange={(e) => set({ music: e.target.checked })} /></label>
