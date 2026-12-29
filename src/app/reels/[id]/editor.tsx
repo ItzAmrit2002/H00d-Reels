@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { another, redrawCast, render, rewrite, saveReel, schedule } from "@/app/actions";
 import { dropDraft, getDraft, keepDraft, useHasDraft } from "@/app/drafts";
 import { Icon } from "@/app/icons";
-import { useAction } from "@/app/ui";
+import { Act, useAction } from "@/app/ui";
 import { VoiceSelect } from "@/app/voices";
 import type { Places } from "@/lib/types";
 
@@ -128,18 +128,21 @@ export function Editor({ reel, cast, scenes, voices, clipCost, online, disabled,
 }
 
 interface PickerProps {
-  id: string; suggested: string; timezone: string; account: string | null; channel: string | null;
+  id: string; title: string; suggested: string; timezone: string; account: string | null; channel: string | null;
   /** Places this Reel can still go to. */
   open: { instagram: boolean; youtube: boolean };
 }
 
-export function SchedulePicker({ id, suggested, timezone, account, channel, open }: PickerProps) {
+export function SchedulePicker({ id, title, suggested, timezone, account, channel, open }: PickerProps) {
   const [time, setTime] = useState(suggested);
   const [instagram, setInstagram] = useState<Places["instagram"]>(!open.instagram ? null : account ? "instagram" : "manual");
   const [youtube, setYoutube] = useState<Places["youtube"]>(open.youtube && channel ? "public" : null);
   const [forKids, setForKids] = useState(false);
   const { busy, error, run } = useAction();
-  const unsaved = useHasDraft(id);
+  const unsaved = useHasDraft(id), blocked = busy || unsaved || (!instagram && !youtube);
+  const sent = [instagram === "instagram" && `to @${account} on Instagram`, youtube && `to ${channel} on YouTube Shorts (${youtube})`].filter(Boolean).join(" and ");
+  const now = [sent && `“${title}” is sent ${sent} right away. It's usually live within a few minutes, and you can't take it back from this app.`,
+    instagram === "manual" && "For Instagram, you get the video and caption to post by hand."].filter(Boolean).join(" ");
   return (
     <form onSubmit={(e) => { e.preventDefault(); run(() => schedule(id, time, { instagram, youtube, forKids })); }}>
       <label>Date and time, {timezone.replace(/_/g, " ")}<input type="datetime-local" required value={time} onChange={(e) => setTime(e.target.value.slice(0, 16))} /></label>
@@ -158,9 +161,12 @@ export function SchedulePicker({ id, suggested, timezone, account, channel, open
         <option value="no">Not made for kids</option>
         <option value="yes">Made for kids</option>
       </select></label>}
-      {open.youtube && !channel && <p className="quiet"><Link href="/settings#youtube">Connect YouTube</Link> to post there at the same time.</p>}
-      {unsaved && <p className="quiet">Save your changes before you schedule this Reel.</p>}
-      <button className="primary" disabled={busy || unsaved || (!instagram && !youtube)}>Schedule</button>
+      {open.youtube && !channel && <p className="quiet"><Link href="/settings#youtube">Connect YouTube</Link> to post there too.</p>}
+      {unsaved && <p className="quiet">Save your changes before you post or schedule this Reel.</p>}
+      <div className="row">
+        <button className="primary" disabled={blocked}>Schedule</button>
+        <Act action={() => schedule(id, null, { instagram, youtube, forKids })} disabled={blocked} confirm={{ title: "Post this Reel now?", body: now, yes: "Post now", calm: true }}>Post now</Act>
+      </div>
       {error && <p className="error" role="alert">{error}</p>}
     </form>
   );

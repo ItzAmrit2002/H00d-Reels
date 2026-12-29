@@ -336,13 +336,14 @@ export function approve(u: string, id: string) {
 
 const DONE = ["published", "posted_by_hand"];
 
-export function schedule(u: string, id: string, localTime: string, to: Places) {
+/** Without a time, it goes out right away. */
+export function schedule(u: string, id: string, localTime: string | null, to: Places) {
   const reel = mustBePostable(u, id);
-  if (reel.approved_version !== reel.version || !["ready", "published"].includes(reel.status)) throw new UserError("Approve this version before scheduling it.");
+  if (reel.approved_version !== reel.version || !["ready", "published"].includes(reel.status)) throw new UserError(`Approve this version before ${localTime === null ? "posting" : "scheduling"} it.`);
   if (!to.instagram && !to.youtube) throw new UserError("Choose at least one place to post.");
   const tz = (db.prepare("SELECT timezone FROM users WHERE id = ?").get(u) as { timezone: string }).timezone;
-  let at: number;
-  try { at = wallTimeToUtc(localTime, tz); } catch (e) { throw new UserError((e as Error).message); }
+  let at = Date.now();
+  if (localTime !== null) try { at = wallTimeToUtc(localTime, tz); } catch (e) { throw new UserError((e as Error).message); }
   if (at < Date.now() - 60000) throw new UserError("That time has already passed.");
   const before = getPosts(id), text = fullCaption(reel.caption, JSON.parse(reel.hashtags));
   if (to.instagram && DONE.includes(before.instagram?.status ?? "")) throw new UserError("This Reel is already on Instagram.");
@@ -364,8 +365,22 @@ export function schedule(u: string, id: string, localTime: string, to: Places) {
     if (to.youtube) add("youtube");
     db.prepare("UPDATE reels SET error = NULL WHERE id = ?").run(id);
     settle(id);
-    setStatus(id, "scheduled", "you", [to.instagram === "manual" ? "Reminder to post by hand" : to.instagram && "Instagram", to.youtube && `YouTube, ${to.youtube}`].filter(Boolean).join(" and "));
+    setStatus(id, localTime === null ? "post_now" : "scheduled", "you", [to.instagram === "manual" ? "Reminder to post by hand" : to.instagram && "Instagram", to.youtube && `YouTube, ${to.youtube}`].filter(Boolean).join(" and "));
   })();
+}
+
+/** Whether a post is still waiting for its time. A video YouTube already has keeps the time it was uploaded with. */
+export const canHurry = (s: Schedule) =>
+  s.publish_at > Date.now() && (s.mode === "youtube" ? s.status === "scheduled" && s.stage === "waiting" : ["scheduled", "publishing"].includes(s.status) && s.stage !== "publish_sent");
+
+/** Sends a scheduled Reel right away instead of at its time. */
+export function postNow(u: string, reelId: string) {
+  db.transaction(() => {
+    const rows = (db.prepare("SELECT * FROM schedules WHERE reel_id = ? AND user_id = ?").all(reelId, u) as Schedule[]).filter(canHurry);
+    if (!rows.length) throw new UserError("This Reel is already on its way.");
+    for (const s of rows) db.prepare("UPDATE schedules SET publish_at = ?, next_attempt_at = 0 WHERE id = ?").run(Date.now(), s.id);
+    setStatus(reelId, "post_now", "you", rows.map((s) => (s.mode === "youtube" ? "YouTube" : s.mode === "manual" ? "Reminder to post by hand" : "Instagram")).join(" and "));
+  }).immediate();
 }
 
 function cancel(u: string, column: "id" | "reel_id", value: string) {

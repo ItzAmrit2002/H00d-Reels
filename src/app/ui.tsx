@@ -58,7 +58,7 @@ export function useAction() {
   return { busy, error, run };
 }
 
-export interface Question { title: string; body: string; yes: string; no?: string }
+export interface Question { title: string; body: string; yes: string; no?: string; /** For things that can't be undone but don't delete anything. */ calm?: boolean }
 
 interface ActProps {
   action: () => Promise<Result>;
@@ -85,7 +85,7 @@ export function Act({ action, children, look = "", confirm, disabled, forget }: 
           <p id={`${id}b`}>{confirm.body}</p>
           <div className="row">
             <button type="button" onClick={() => sheet.current?.close()}>{confirm.no ?? "Cancel"}</button>
-            <button type="button" className="destructive" onClick={() => { sheet.current?.close(); go(); }}>{confirm.yes}</button>
+            <button type="button" className={confirm.calm ? "primary" : "destructive"} onClick={() => { sheet.current?.close(); go(); }}>{confirm.yes}</button>
           </div>
         </dialog>
       )}

@@ -53,10 +53,12 @@ export const rewrite = async (id: string, what: Parameters<typeof studio.request
 export const render = async (id: string) => attempt((u) => studio.requestRender(u, id));
 export const another = async (id: string, sceneId: string, what: "voice" | "clip") => attempt((u) => studio.another(u, id, sceneId, what === "clip" ? "clip" : "voice"));
 export const approve = async (id: string) => attempt((u) => studio.approve(u, id));
-export const schedule = async (id: string, time: string, to: Places) => attempt((u) => studio.schedule(u, id, time, {
+/** Without a time, it goes out right away. */
+export const schedule = async (id: string, time: string | null, to: Places) => attempt((u) => studio.schedule(u, id, time, {
   instagram: to.instagram === "instagram" || to.instagram === "manual" ? to.instagram : null,
   youtube: to.youtube === "public" || to.youtube === "unlisted" || to.youtube === "private" ? to.youtube : null, forKids: to.forKids === true,
 }));
+export const postNow = async (id: string) => attempt((u) => studio.postNow(u, id));
 export const cancelReel = async (id: string) => attempt((u) => studio.cancelReel(u, id));
 export const cancelSchedule = async (id: string) => attempt((u) => studio.cancelSchedule(u, id));
 export const markPosted = async (id: string) => attempt((u) => studio.markPosted(u, id));

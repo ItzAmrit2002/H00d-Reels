@@ -1,6 +1,6 @@
 # Reels Studio
 
-Makes short Reels about any topic, from Claude's ideas or your own script, without showing you on camera. You review them, and it posts them to Instagram and YouTube Shorts at the time you pick. It runs on your Mac. Claude writes, and you can add ElevenLabs, Google and Pruna for a better voice, pictures and video clips.
+Makes short Reels about any topic, from Claude's ideas or your own script, without showing you on camera. You review them, and it posts them to Instagram and YouTube Shorts, right away or at the time you pick. It runs on your Mac. Claude writes, and you can add ElevenLabs, Google and Pruna for a better voice, pictures and video clips.
 
 | Part | Made by |
 | --- | --- |
@@ -45,7 +45,7 @@ This downloads about 6 GB into `.image-ai` and needs an Apple silicon Mac with 1
 
 ## Make a Reel
 
-Get ideas, choose one, edit the script, render, watch, approve, schedule. "Regenerate with Claude" redoes one scene's text, one drawing, the character or the caption. Any change after approval needs a new approval.
+Get ideas, choose one, edit the script, render, watch, approve, then schedule or post now. "Regenerate with Claude" redoes one scene's text, one drawing, the character or the caption. Any change after approval needs a new approval.
 
 Each scene has a switch for a video clip. The app turns on the opening and the key moments, as many as you chose in Settings. Before you render, the Reel's page shows what it will cost. Recordings, pictures and clips are kept, so a new render only pays for what changed. "New voice take" and "New clip" make another version.
 
@@ -54,6 +54,10 @@ Each scene has a switch for a video clip. The app turns on the opening and the k
 When you schedule a Reel, choose what happens on each: post, don't post, or on Instagram a reminder. Both get the same video at the same time, and one failing never stops the other. If a post failed here but is live anyway, choose "It's already posted there" on its page. A Reel that is already posted in one place can still be sent to the other from its page. The Reel's title is the YouTube title, and the caption with hashtags is the description.
 
 The app uploads to YouTube 5 minutes early as a private video with a time set, and YouTube makes it public at that time. After the upload you can't cancel it in this app, only in YouTube Studio. Unlisted and private videos are sent at the chosen time instead.
+
+### Post now
+
+An approved Reel has **Post now** next to **Schedule**, with the same choices for Instagram and YouTube. A Reel that is already scheduled has it too, and then goes out right away instead of at its time. The app asks once before it sends. Instagram and YouTube need a few minutes to process the video before it's live. If YouTube already has a scheduled video, it keeps its time, because the app can't change videos there.
 
 ### From your own script
 

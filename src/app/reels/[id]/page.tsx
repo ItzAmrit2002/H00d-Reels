@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { approve, cancelReel, cancelSchedule, deleteReel, markPosted, retryScript } from "@/app/actions";
+import { approve, cancelReel, cancelSchedule, deleteReel, markPosted, postNow, retryScript } from "@/app/actions";
 import { Status, statusOf } from "@/app/status";
 import { Icon } from "@/app/icons";
 import { Act, Copy, Refresh, SavedOnly, Working } from "@/app/ui";
@@ -10,14 +10,14 @@ import { limitOf, spentThisMonth } from "@/lib/budget";
 import { pictureMaker } from "@/lib/pictures";
 import { CLIPS } from "@/lib/pruna";
 import { hasKey } from "@/lib/services";
-import { getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender } from "@/lib/studio";
+import { canHurry, getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender } from "@/lib/studio";
 import { formatTime, nextSlot } from "@/lib/time";
 import type { Check, Schedule } from "@/lib/types";
 import { isCloud, matchVoice, voicesFor } from "@/lib/voice";
 import { getYouTube } from "@/lib/youtube-account";
 import { Editor, RenderAgain, SchedulePicker } from "./editor";
 
-const PART: Record<string, string> = { queued: "Queued", rendering: "Rendering", ready: "Ready", approved: "Approved", scheduled: "Scheduled", cancelled: "Schedule cancelled", publishing: "Sending", published: "Published", reminder: "Reminder sent", failed: "Failed", draft: "Created" };
+const PART: Record<string, string> = { queued: "Queued", rendering: "Rendering", ready: "Ready", approved: "Approved", scheduled: "Scheduled", post_now: "Post now", cancelled: "Schedule cancelled", publishing: "Sending", published: "Published", reminder: "Reminder sent", failed: "Failed", draft: "Created" };
 
 const Checks = ({ items }: { items: Check[] }) => (
   <ul className="checks" aria-label="Video checks">
@@ -31,7 +31,7 @@ const SAFE_LINK = /^https:\/\/www\.(instagram|youtube)\.com\//;
 function Place({ s }: { s: Schedule }) {
   const yt = s.mode === "youtube", name = yt ? "YouTube Shorts" : "Instagram";
   const text = {
-    scheduled: s.mode === "manual" ? "You'll get a reminder to post by hand." : `Scheduled in this app${yt && s.visibility !== "public" ? `, ${s.visibility}` : ""}. It isn't on ${yt ? "YouTube" : "Instagram"} yet.`,
+    scheduled: s.publish_at <= Date.now() ? "Starting now." : s.mode === "manual" ? "You'll get a reminder to post by hand." : `Scheduled in this app${yt && s.visibility !== "public" ? `, ${s.visibility}` : ""}. It isn't on ${yt ? "YouTube" : "Instagram"} yet.`,
     publishing: !yt ? "Sending now." : s.stage !== "uploaded" ? "Uploading now." : s.publish_at > Date.now() ? "Uploaded. YouTube makes it public at that time, even if this Mac is asleep." : "Uploaded. Waiting for YouTube to finish processing it.",
     published: yt ? `YouTube confirmed it as ${s.visibility}.` : "Instagram confirmed this post.",
     posted_by_hand: "You marked this as posted by hand.", due: "It's time to post it by hand.", failed: "Not posted.", cancelled: "Cancelled.",
@@ -78,8 +78,11 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
   const going = [posts.instagram, posts.youtube].filter((x) => !!x), first = going.find((x) => ["scheduled", "publishing"].includes(x.status));
   const can = { instagram: !["published", "posted_by_hand"].includes(posts.instagram?.status ?? ""), youtube: !["published", "posted_by_hand"].includes(posts.youtube?.status ?? "") };
   const cancellable = going.some((x) => ["scheduled", "publishing"].includes(x.status) && x.stage !== "publish_sent" && !(x.mode === "youtube" && x.stage === "uploaded"));
+  const hurry = going.filter(canHurry), names = hurry.filter((x) => x.mode !== "manual").map((x) => (x.mode === "youtube" ? `YouTube Shorts (${x.visibility})` : "Instagram")).join(" and ");
+  const sendNow = [names && `“${reel.title}” is sent to ${names} right away instead of at its scheduled time. It's usually live within a few minutes, and you can't take it back from this app.`,
+    hurry.some((x) => x.mode === "manual") && "For Instagram, you get the video and caption to post by hand."].filter(Boolean).join(" ");
   const places = <ul className="places">{going.map((x) => <Place key={x.id} s={x} />)}</ul>;
-  const picker = <SchedulePicker key={`${can.instagram}${can.youtube}${channel}`} id={reel.id} suggested={nextSlot(profile.post_time, timezone)} timezone={timezone} account={account?.username ?? null} channel={channel} open={can} />;
+  const picker = <SchedulePicker key={`${can.instagram}${can.youtube}${channel}`} id={reel.id} title={reel.title} suggested={nextSlot(profile.post_time, timezone)} timezone={timezone} account={account?.username ?? null} channel={channel} open={can} />;
 
   return (
     <div className="reel">
@@ -98,7 +101,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
           ) : reel.status === "scheduled" || reel.status === "publishing" ? (
             <>{first && <p><strong>{formatTime(first.publish_at, first.timezone)}</strong></p>}
               {places}
-              {cancellable ? <><p className="quiet">Keep this Mac awake and the app running until it&apos;s posted.</p><Act action={cancelReel.bind(null, reel.id)}>{going.some((x) => x.status !== "scheduled") ? "Cancel what's left" : "Cancel schedule"}</Act></>
+              {cancellable ? <><p className="quiet">Keep this Mac awake and the app running until it&apos;s posted.</p><div className="row">{hurry.length > 0 && <Act action={postNow.bind(null, reel.id)} look="primary" confirm={{ title: "Post this Reel now?", body: sendNow, yes: "Post now", calm: true }}>Post now</Act>}<Act action={cancelReel.bind(null, reel.id)}>{going.some((x) => x.status !== "scheduled") ? "Cancel what's left" : "Cancel schedule"}</Act></div></>
                 : <p className="quiet">It&apos;s too late to cancel this here.{posts.youtube?.stage === "uploaded" && " You can still delete the video in YouTube Studio."}</p>}</>
           ) : reel.status === "published" ? (
             <>{places}<Copy text={caption} />

@@ -20,7 +20,8 @@ interface Account { ig_user_id: string; token_enc: string; status: string }
 const log = (s: Schedule, step: string, ok: boolean, response: unknown) =>
   db.prepare("INSERT INTO publish_attempts VALUES (?,?,?,?,?,?)").run(newId(), s.id, step, ok ? 1 : 0, JSON.stringify(response).slice(0, 2000), Date.now());
 
-const wait = (s: Schedule, until: number) => db.prepare("UPDATE schedules SET next_attempt_at = ? WHERE id = ?").run(until, s.id);
+/** Does nothing if the user chose "Post now" in the meantime, which moves publish_at. */
+const wait = (s: Schedule, until: number) => db.prepare("UPDATE schedules SET next_attempt_at = ? WHERE id = ? AND publish_at = ?").run(until, s.id, s.publish_at);
 
 function published(s: Schedule, mediaId: string | null, permalink: string | null) {
   db.transaction(() => {
