@@ -5,12 +5,13 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { makeBeat, pop, RATE, trim } from "./audio";
-import { captionSize, drawFrame, figure, H, sticker, timeWords, W, type FrameScene } from "./draw";
+import { makeBeat, pop, RATE } from "./audio";
+import { captionSize, drawFrame, figure, H, sticker, timeWords, toLines, W, type FrameScene } from "./draw";
+import { openClip } from "./frames";
+import type { Take } from "./narrate";
 import { DATA_DIR, MEDIA_DIR } from "./paths";
 import { rasterize } from "./raster";
 import type { Character, Check, Reel, Scene } from "./types";
-import { matchVoice, voiceProvider } from "./voice";
 
 const run = promisify(execFile);
 const FFMPEG = ffmpegPath as unknown as string;
@@ -22,25 +23,15 @@ const srtTime = (s: number) => {
   return `${p(Math.floor(ms / 3600000))}:${p(Math.floor(ms / 60000) % 60)}:${p(Math.floor(ms / 1000) % 60)},${p(ms % 1000, 3)}`;
 };
 
+/** Scene lengths follow the voice, in whole frames so picture and sound stay together. */
+const frameCounts = (takes: Take[]) => takes.map(({ pcm }, i) => Math.ceil((pcm.length / RATE + (i === takes.length - 1 ? 0.6 : 0.2)) * FPS));
+export const sceneSeconds = (takes: Take[]) => frameCounts(takes).map((f) => f / FPS);
+
 /** Renders the Reel to an MP4 (plus an SRT caption file beside it) and checks the result against Instagram's limits. */
-export async function renderReel(reel: Reel, scenes: Scene[], speakers: { character: Character | null; voice: string }[], onProgress: (text: string) => void) {
+export async function renderReel(reel: Reel, scenes: Scene[], characters: (Character | null)[], takes: Take[], extra: Check[], onProgress: (text: string) => void) {
   const tmp = await mkdtemp(path.join(DATA_DIR, "render-"));
   try {
-    onProgress("Recording the voiceover");
-    const installed = await voiceProvider.list(), voices: Int16Array[] = [];
-    for (const [i, s] of scenes.entries()) {
-      const aiff = path.join(tmp, `${i}.aiff`);
-      await voiceProvider.speak(s.narration, matchVoice(installed, speakers[i].voice), reel.voice_rate, aiff);
-      const { stdout } = await run(FFMPEG, ["-v", "error", "-i", aiff, "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-"], {
-        encoding: "buffer", maxBuffer: 200e6,
-      });
-      const pcm = trim(new Int16Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + (stdout.length & ~1))));
-      if (pcm.length < RATE / 5) throw new Error(`Scene ${i + 1} has no audible voiceover. Check its narration and the chosen voice.`);
-      voices.push(pcm);
-    }
-
-    // Scene lengths follow the voice, rounded to whole frames so picture and sound stay together.
-    const frames = voices.map((v, i) => Math.ceil((v.length / RATE + (i === voices.length - 1 ? 0.6 : 0.2)) * FPS));
+    const voices = takes.map((t) => t.pcm), frames = frameCounts(takes);
     const totalFrames = frames.reduce((a, b) => a + b, 0), samples = (totalFrames / FPS) * RATE;
     const mix = reel.music ? makeBeat(samples, reel.id).map((x) => x * 0.13) : new Float32Array(samples);
     const starts: number[] = [];
@@ -56,7 +47,7 @@ export async function renderReel(reel: Reel, scenes: Scene[], speakers: { charac
     onProgress("Preparing the pictures");
     const media = (f: string) => loadImage(path.join(MEDIA_DIR, f));
     const faces = new Map<string | undefined, { closed: Canvas; open: Canvas }>();
-    for (const { character } of speakers) {
+    for (const character of characters) {
       if (faces.has(character?.id)) continue;
       faces.set(character?.id, character ? { closed: figure(await media(character.closed_file!)), open: figure(await media(character.open_file!)) }
         : { closed: sticker(await rasterize(reel.character_svg!)), open: sticker(await rasterize(reel.character_talk_svg!)) });
@@ -65,7 +56,8 @@ export async function renderReel(reel: Reel, scenes: Scene[], speakers: { charac
     for (const [i, s] of scenes.entries()) {
       parts.push({
         layout: s.layout, motion: s.motion, background: s.background, color_a: s.color_a, color_b: s.color_b, label: s.on_screen_text,
-        ...(speakers[i].character ? { picture: await media(s.picture_file!) } : { prop: sticker(await rasterize(s.prop_svg!)) }), ...faces.get(speakers[i].character?.id)!, lines: timeWords(s.narration, 0, voices[i].length / RATE),
+        ...(characters[i] ? { picture: await media(s.picture_file!) } : { prop: sticker(await rasterize(s.prop_svg!)) }), ...faces.get(characters[i]?.id)!,
+        lines: takes[i].words ? toLines(takes[i].words!) : timeWords(s.narration, 0, voices[i].length / RATE),
       });
     }
 
@@ -87,18 +79,20 @@ export async function renderReel(reel: Reel, scenes: Scene[], speakers: { charac
     const done = once(ff, "close");
     let frame = 0;
     for (const [i, part] of parts.entries()) {
-      for (let f = 0; f < frames[i] && ff.exitCode === null; f++, frame++) {
+      const moving = characters[i] && scenes[i].animate && scenes[i].clip_file ? openClip(path.join(MEDIA_DIR, scenes[i].clip_file!), frames[i] / FPS, FPS) : null;
+      try { for (let f = 0; f < frames[i] && ff.exitCode === null; f++, frame++) {
         const at = Math.floor((f / FPS) * RATE);
         let peak = 0;
         for (let k = at; k < at + RATE / FPS; k += 8) peak = Math.max(peak, Math.abs(voices[i][k] ?? 0));
         // Mouth: open while the voice is loud, with a quick flap so long vowels still move.
+        if (moving && await moving.next()) part.clip = moving.canvas;
         drawFrame(c, part, f / FPS, peak > 2600 && Math.floor(f / 3) % 3 !== 2, i === 0);
         if (!ff.stdin.write(Buffer.from(canvas.data()))) await Promise.race([once(ff.stdin, "drain"), done]);
         if (frame % 45 === 0) {
           onProgress(`Rendering ${Math.round((frame / totalFrames) * 100)}%`);
           await new Promise((r) => setImmediate(r));
         }
-      }
+      } } finally { moving?.close(); }
     }
     ff.stdin.end();
     const [code] = await done;
@@ -106,7 +100,7 @@ export async function renderReel(reel: Reel, scenes: Scene[], speakers: { charac
 
     onProgress("Checking the video");
     const smallest = Math.min(...parts.flatMap((p) => p.lines.map((l) => captionSize(c, l))));
-    const checks = await checkVideo(out, smallest);
+    const checks = [...await checkVideo(out, smallest), ...extra];
     const srt = parts.flatMap((p, i) => p.lines.map((l) => ({ from: starts[i] + l.from, to: starts[i] + l.to, text: l.words.map((w) => w.text).join(" ") })))
       .map((l, i) => `${i + 1}\n${srtTime(l.from)} --> ${srtTime(l.to)}\n${l.text}\n`).join("\n");
 
@@ -138,6 +132,5 @@ export async function checkVideo(file: string, smallestCaption: number): Promise
     check("Sound", audio?.[1] === "aac" && +audio[2] <= 48000, audio ? `${audio[1]} at ${audio[2]} Hz` : "No sound found"),
     check("File", size <= 300e6 && head[0] > 0 && head[0] < head[1], `${(size / 1e6).toFixed(1)} MB (300 MB at most)`),
     check("Captions", smallestCaption >= 52, `Smallest caption text is ${smallestCaption} px, inside the safe area`, "warning"),
-    check("Voice license", !voiceProvider.warning, voiceProvider.warning ?? voiceProvider.license, "warning"),
   ];
 }

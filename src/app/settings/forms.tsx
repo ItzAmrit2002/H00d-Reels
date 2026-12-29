@@ -1,34 +1,39 @@
 "use client";
-import { startTransition, useActionState, useState, type FormEvent, type ReactNode } from "react";
-import type { Profile } from "@/lib/types";
+import { startTransition, useActionState, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { ClipQuality, Profile } from "@/lib/types";
 import { dropDraft, getDraft, keepDraft, useHasDraft } from "../drafts";
-import { VoiceOptions } from "../voices";
-import { connectInstagram, connectYouTube, makeCharacter, saveClaude, saveProfile, type Result } from "../actions";
+import { VoiceSelect } from "../voices";
+import { connectInstagram, connectYouTube, makeCharacter, saveBudget, saveClaude, saveElevenLabs, saveGoogle, saveProfile, savePruna, type Result } from "../actions";
 
-interface FormProps { action: (s: Result, f: FormData) => Promise<Result>; button: string; children: ReactNode; unsaved?: boolean; onEdit?: (f: FormData) => void; onSaved?: () => void }
+interface FormProps { action: (s: Result, f: FormData) => Promise<Result>; button: string; children: ReactNode; unsaved?: boolean; quiet?: boolean; onEdit?: (f: FormData) => void; onSaved?: () => void }
 
-function Form({ action, button, children, unsaved, onEdit, onSaved }: FormProps) {
+function Form({ action, button, children, unsaved, quiet, onEdit, onSaved }: FormProps) {
+  const form = useRef<HTMLFormElement>(null);
   const [state, submit, busy] = useActionState(async (s: Result, f: FormData) => {
     const r = await action(s, f);
-    if (!r.error) onSaved?.();
+    if (!r.error) {
+      onSaved?.();
+      // A saved key has no business staying on the page.
+      form.current?.querySelectorAll<HTMLInputElement>("input[type=password]").forEach((i) => { i.value = ""; });
+    }
     if (r.go) location.assign(r.go);
     return r;
   }, {});
   return (
     // onSubmit rather than action={}: React would clear every field after an error.
-    <form
+    <form ref={form}
       onSubmit={(e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const f = new FormData(e.currentTarget); startTransition(() => submit(f)); }}
       onChange={onEdit && ((e: FormEvent<HTMLFormElement>) => onEdit(new FormData(e.currentTarget)))}
     >
       {children}
       <div className="row"><button className="primary" disabled={busy} aria-busy={busy}>{busy ? "Checking…" : button}</button>
         {state.error && <span className="error" role="alert">{state.error}</span>}
-        <span role="status" className="quiet">{busy || state.error ? "" : unsaved ? "Unsaved changes" : state.ok ?? ""}</span></div>
+        <span role="status" className="quiet">{busy || state.error || quiet ? "" : unsaved ? "Unsaved changes" : state.ok ?? ""}</span></div>
     </form>
   );
 }
 
-export function ProfileForm({ profile, timezone, zones, voices }: { profile: Profile; timezone: string; zones: string[]; voices: { name: string; locale: string }[] }) {
+export function ProfileForm({ profile, timezone, zones, voices }: { profile: Profile; timezone: string; zones: string[]; voices: { name: string; locale: string; label?: string; preview?: string | null }[] }) {
   const saved: Record<string, string> = {
     niche: profile.niche, audience: profile.audience, language: profile.language, humor: profile.humor, tone: profile.tone, visual_style: profile.visual_style,
     exclusions: profile.exclusions, voice: profile.voice, voice_rate: String(profile.voice_rate), length_seconds: String(profile.length_seconds),
@@ -62,7 +67,7 @@ export function ProfileForm({ profile, timezone, zones, voices }: { profile: Pro
       </div>
       <div className="card stack wide">
         <h3>Sound and length</h3>
-        <label>Voice<select name="voice" defaultValue={p.voice}><VoiceOptions voices={voices} /></select></label>
+        <VoiceSelect name="voice" value={p.voice} saved={profile.voice} voices={voices} />
         <div className="pair">
           <label>Speed, words a minute<input name="voice_rate" type="number" min={120} max={320} step={5} defaultValue={p.voice_rate} /></label>
           <label>Length in seconds<input name="length_seconds" type="number" min={10} max={90} defaultValue={p.length_seconds} /></label>
@@ -80,20 +85,47 @@ export function ProfileForm({ profile, timezone, zones, voices }: { profile: Pro
   );
 }
 
-export function CharacterForm({ again }: { again: boolean }) {
+export function CharacterForm({ again, online }: { again: boolean; online: boolean }) {
   return (
     <Form action={makeCharacter} button="Make character">
       <label>{again ? "Describe a new character" : "Describe your character"}<textarea name="brief" rows={3} required minLength={10} maxLength={400} placeholder="A small round robot with a dented yellow body, tired eyes and one bent antenna" /></label>
-      <p className="quiet">Takes about 6 minutes and slows this Mac while it runs. Make up something original, not a character people know.</p>
+      <p className="quiet">{online ? "Takes about a minute and costs about $0.07 to $0.25." : "Takes about 6 minutes and slows this Mac while it runs."} Make up something original, not a character people know.</p>
     </Form>
   );
 }
 
-export function ClaudeForm({ saved, limit }: { saved: boolean; limit: number }) {
+const KeyField = ({ saved }: { saved: boolean }) =>
+  <label>{saved ? "Replace the saved API key" : "API key"}<input name="key" type="password" autoComplete="off" required={!saved} placeholder={saved ? "Saved. Leave empty to keep it" : "Paste it here, only on this page"} /></label>;
+
+export const BudgetForm = ({ limit }: { limit: number }) => (
+  <Form action={saveBudget} button="Save">
+    <label>Monthly limit in US dollars<input name="limit" type="number" min={0} max={1000} step="0.5" required defaultValue={limit} /></label>
+  </Form>
+);
+export const ClaudeForm = ({ saved }: { saved: boolean }) => <Form action={saveClaude} button="Save" quiet={!saved}><KeyField saved={saved} /></Form>;
+export const ElevenLabsForm = ({ saved }: { saved: boolean }) => <Form action={saveElevenLabs} button="Save" quiet={!saved}><KeyField saved={saved} /></Form>;
+
+export function GoogleForm({ saved, maker, mac }: { saved: boolean; maker: string; mac: boolean }) {
   return (
-    <Form action={saveClaude} button="Save">
-      <label>{saved ? "Replace the saved API key" : "API key"}<input name="key" type="password" autoComplete="off" placeholder={saved ? "Saved. Leave empty to keep it" : "Paste it here, only on this page"} /></label>
-      <label>Monthly limit in US dollars<input name="limit" type="number" min={0} max={1000} step="0.5" required defaultValue={limit} /></label>
+    <Form action={saveGoogle} button="Save" quiet={!saved}>
+      <KeyField saved={saved} />
+      {saved && mac && <label>New pictures are made by<select name="maker" defaultValue={maker}><option value="google">Nano Banana 3, about $0.04 each</option><option value="mac">FLUX.2 klein on this Mac, free but slower</option></select></label>}
+    </Form>
+  );
+}
+
+export function PrunaForm({ saved, clips, quality }: { saved: boolean; clips: number; quality: ClipQuality }) {
+  return (
+    <Form action={savePruna} button="Save" quiet={!saved}>
+      <KeyField saved={saved} />
+      <div className="pair">
+        <label>Video clips in a new Reel<select name="clips" defaultValue={clips}>{[...new Set([0, 1, 2, 3, 4, 5, 6, 12, clips])].sort((a, b) => a - b).map((n) => <option key={n} value={n}>{n === 0 ? "None" : n === 12 ? "Every scene" : n === 1 ? "1 scene, the opening" : `${n} scenes`}</option>)}</select></label>
+        <label>Quality<select name="quality" defaultValue={quality}>
+          <option value="standard">Standard, $0.025 a second</option>
+          <option value="sharp">Sharper picture, $0.045 a second</option>
+          <option value="best">Best movement, $0.075 a second</option>
+        </select></label>
+      </div>
     </Form>
   );
 }

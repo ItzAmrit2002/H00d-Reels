@@ -5,10 +5,13 @@ import path from "node:path";
 import { excludedHits } from "./claude";
 import { db, newId } from "./db";
 import { MEDIA_DIR } from "./paths";
-import { picturesInstalled } from "./pictures";
+import { tooMuch } from "./budget";
+import { estimate, type Estimate } from "./estimate";
+import { pictureMaker } from "./pictures";
+import { hasKey } from "./services";
 import { SAMPLE } from "./sample";
 import { wallTimeToUtc } from "./time";
-import type { CastMember, Character, Check, Concept, Job, JobKind, Places, Profile, Reel, Scene, Schedule, VideoReference } from "./types";
+import type { CastMember, Character, Check, Concept, Job, JobKind, NewScene, Places, Profile, Reel, Scene, Schedule, VideoReference } from "./types";
 
 const MAX_SCRIPT = 3500;
 
@@ -20,7 +23,7 @@ export const getReel = (u: string, id: string) => db.prepare("SELECT * FROM reel
 export const getScenes = (reelId: string) => db.prepare("SELECT * FROM scenes WHERE reel_id = ? ORDER BY position").all(reelId) as Scene[];
 /** The character new Reels use, or nothing if Claude should draw instead. */
 export const activeCharacter = (u: string) =>
-  picturesInstalled() ? db.prepare("SELECT * FROM characters WHERE user_id = ? AND active = 1 AND closed_file IS NOT NULL").get(u) as Character | undefined : undefined;
+  pictureMaker(u) ? db.prepare("SELECT * FROM characters WHERE user_id = ? AND active = 1 AND closed_file IS NOT NULL").get(u) as Character | undefined : undefined;
 export const getCharacter = (u: string, id: string) => db.prepare("SELECT * FROM characters WHERE id = ? AND user_id = ?").get(id, u) as Character | undefined;
 
 export const getCast = (reelId: string) => db.prepare("SELECT * FROM reel_cast WHERE reel_id = ? ORDER BY position").all(reelId) as CastMember[];
@@ -106,7 +109,7 @@ export function requestScript(u: string, conceptId: string): string {
 }
 
 export function requestOwnScript(u: string, input: { script: string; cast: "new" | "mine"; reference: string }): string {
-  if (!picturesInstalled()) throw new UserError("Reels from your own script need the picture maker. The README explains how to install it.");
+  if (!pictureMaker(u)) throw new UserError("Reels from your own script need the picture maker. The README explains how to install it.");
   const script = input.script.trim(), p = getProfile(u), id = newId(), mine = input.cast === "mine" ? activeCharacter(u) : undefined;
   if (script.length < 20) throw new UserError("Paste your script first.");
   if (script.length > MAX_SCRIPT) throw new UserError(`Keep the script under ${MAX_SCRIPT.toLocaleString("en")} characters. That's already about three minutes.`);
@@ -133,11 +136,36 @@ export function dismissConcept(u: string, id: string) {
   db.prepare("UPDATE concepts SET status = 'dismissed' WHERE id = ? AND user_id = ? AND status = 'new'").run(id, u);
 }
 
-export function insertScenes(reelId: string, scenes: (Omit<Scene, "id" | "reel_id" | "position" | "picture_file" | "cast_id"> & { cast_id?: string | null })[]) {
+export function insertScenes(reelId: string, scenes: NewScene[]) {
   db.prepare("DELETE FROM scenes WHERE reel_id = ?").run(reelId);
-  const add = db.prepare(`INSERT INTO scenes (id, reel_id, position, narration, on_screen_text, layout, motion, background, color_a, color_b, prop_brief, prop_svg, cast_id)
-    VALUES (@id, @reel_id, @position, @narration, @on_screen_text, @layout, @motion, @background, @color_a, @color_b, @prop_brief, @prop_svg, @cast_id)`);
-  scenes.forEach((s, position) => add.run({ cast_id: null, ...s, id: newId(), reel_id: reelId, position }));
+  const add = db.prepare(`INSERT INTO scenes (id, reel_id, position, narration, on_screen_text, layout, motion, background, color_a, color_b, prop_brief, prop_svg, cast_id, movement, animate)
+    VALUES (@id, @reel_id, @position, @narration, @on_screen_text, @layout, @motion, @background, @color_a, @color_b, @prop_brief, @prop_svg, @cast_id, @movement, @animate)`);
+  scenes.forEach((s, position) => add.run({ cast_id: null, movement: null, animate: 0, ...s, id: newId(), reel_id: reelId, position }));
+}
+
+/** Which scenes of a new Reel become video clips: the opening, then the key moments, then whatever is furthest from a clip. */
+export function pickMoving<T extends { key_moment?: boolean }>(scenes: T[], count: number): (T & { animate: number })[] {
+  const on = new Set<number>();
+  const gap = (i: number) => Math.min(...[...on].map((j) => Math.abs(i - j)));
+  while (on.size < Math.min(count, scenes.length)) {
+    const free = scenes.map((_, i) => i).filter((i) => !on.has(i)), key = free.filter((i) => scenes[i].key_moment);
+    on.add(!on.size ? 0 : (key.length ? key : free).reduce((a, b) => (gap(b) > gap(a) ? b : a)));
+  }
+  return scenes.map((s, i) => ({ ...s, animate: on.has(i) ? 1 : 0 }));
+}
+export const wantedClips = (u: string) => (hasKey(u, "pruna") ? getProfile(u).clips : 0);
+
+/** Who speaks each scene, and who is drawn. */
+export function speakersOf(reel: Reel, scenes: Scene[]) {
+  const cast = getCast(reel.id);
+  return scenes.map((s) => {
+    const who = cast.find((c) => c.id === s.cast_id) ?? cast[0];
+    return { characterId: who?.character_id ?? reel.character_id, voice: who?.voice ?? reel.voice };
+  });
+}
+export function nextRender(u: string, reel: Reel): Estimate {
+  const scenes = getScenes(reel.id), undrawn = getCast(reel.id).filter((c) => !getCharacter(u, c.character_id)?.closed_file).length;
+  return estimate(reel, scenes, speakersOf(reel, scenes).map((s) => s.voice), undrawn, pictureMaker(u), hasKey(u, "pruna") ? getProfile(u).clip_quality : null);
 }
 
 export function recordAsset(u: string, reelId: string, kind: string, source: string, license: string, content: string) {
@@ -158,7 +186,7 @@ export function createSample(u: string): string {
   return id;
 }
 
-export function editReel(u: string, id: string, input: { title: string; caption: string; hashtags: string; voice: string; voice_rate: number; music: boolean; scenes: { id: string; narration: string; on_screen_text: string }[]; cast?: { id: string; brief: string; voice: string }[] }) {
+export function editReel(u: string, id: string, input: { title: string; caption: string; hashtags: string; voice: string; voice_rate: number; music: boolean; scenes: { id: string; narration: string; on_screen_text: string; animate?: boolean }[]; cast?: { id: string; brief: string; voice: string }[] }) {
   const reel = mustBeEditable(u, id);
   const hashtags = [...new Set(input.hashtags.split(/[\s,]+/).map((h) => h.replace(/^#+/, "")).filter(Boolean))];
   if (hashtags.length > 30) throw new UserError("Instagram allows 30 hashtags at most.");
@@ -174,16 +202,16 @@ export function editReel(u: string, id: string, input: { title: string; caption:
     const brief = cleanBrief(n.brief), redraw = brief !== now.brief;
     return redraw || n.voice !== c.voice ? [{ ...c, brief, voice: n.voice, redraw, look: now.look }] : [];
   });
-  const before = getScenes(id);
+  const before = getScenes(id), moves = (n: { animate?: boolean }, s: Scene) => (n.animate === undefined ? s.animate : n.animate ? 1 : 0);
   const video = recast.length > 0 || reel.voice !== input.voice || reel.voice_rate !== rate || !!reel.music !== input.music ||
-    before.some((s) => { const n = input.scenes.find((x) => x.id === s.id); return n && (n.narration.trim() !== s.narration || n.on_screen_text.trim() !== s.on_screen_text); });
+    before.some((s) => { const n = input.scenes.find((x) => x.id === s.id); return n && (n.narration.trim() !== s.narration || n.on_screen_text.trim() !== s.on_screen_text || moves(n, s) !== s.animate); });
   const text = reel.title !== input.title.trim() || reel.caption !== input.caption.trim() || reel.hashtags !== JSON.stringify(hashtags);
   if (!video && !text) return;
   db.transaction(() => {
     db.prepare("UPDATE reels SET title = ?, caption = ?, hashtags = ?, voice = ?, voice_rate = ?, music = ? WHERE id = ?")
       .run(input.title.trim(), input.caption.trim(), JSON.stringify(hashtags), input.voice, rate, input.music ? 1 : 0, id);
-    const set = db.prepare("UPDATE scenes SET narration = ?, on_screen_text = ? WHERE id = ? AND reel_id = ?");
-    for (const s of input.scenes) set.run(s.narration.trim(), s.on_screen_text.trim(), s.id, id);
+    const set = db.prepare("UPDATE scenes SET narration = ?, on_screen_text = ?, animate = ? WHERE id = ? AND reel_id = ?");
+    for (const s of input.scenes) { const old = before.find((x) => x.id === s.id); if (old) set.run(s.narration.trim(), s.on_screen_text.trim(), moves(s, old), s.id, id); }
     for (const c of recast) {
       const character_id = c.redraw ? addCharacter(u, c.brief, c.look) : c.character_id;
       db.prepare("UPDATE reel_cast SET voice = ?, character_id = ? WHERE id = ?").run(c.voice, character_id, c.id);
@@ -201,9 +229,25 @@ export function requestRewrite(u: string, id: string, what: { sceneId?: string; 
   enqueue(u, what.part === "caption" ? "caption" : "scene", id, { ...what, instruction: what.instruction.trim().slice(0, 500) });
 }
 
-export function requestRender(u: string, id: string) {
+/** Another reading of the same words, or another clip of the same picture, at the next render. */
+export function another(u: string, id: string, sceneId: string, what: "voice" | "clip") {
   mustBeEditable(u, id);
+  const s = getScenes(id).find((x) => x.id === sceneId);
+  if (!s) throw new UserError("That scene no longer exists.");
+  db.transaction(() => {
+    if (what === "voice") db.prepare("UPDATE scenes SET voice_take = voice_take + 1 WHERE id = ?").run(sceneId);
+    else db.prepare("UPDATE scenes SET clip_file = NULL, clip_job = NULL WHERE id = ?").run(sceneId);
+    touch(id);
+  })();
+  if (what === "clip" && s.clip_file) rmSync(path.join(MEDIA_DIR, s.clip_file), { force: true });
+}
+
+export function requestRender(u: string, id: string) {
+  const reel = mustBeEditable(u, id);
   if (!getScenes(id).length) throw new UserError("This Reel has no script yet.");
+  // Checked for the whole Reel, so it doesn't stop halfway with money already spent.
+  const over = tooMuch(u, nextRender(u, reel).usd);
+  if (over) throw new UserError(over);
   enqueue(u, "render", id);
   // A new render is a new video, even from the same text, so it needs its own approval.
   db.prepare("UPDATE reels SET status = 'queued', approved_version = NULL, error = NULL WHERE id = ?").run(id);
@@ -260,7 +304,7 @@ export function deleteReference(u: string, id: string) {
 
 /** Starts making a new character. It takes over from the current one once it's finished. */
 export function requestCharacter(u: string, brief: string) {
-  if (!picturesInstalled()) throw new UserError("The picture maker isn't installed. The README explains how.");
+  if (!pictureMaker(u)) throw new UserError("The picture maker isn't installed. The README explains how.");
   brief = cleanBrief(brief);
   db.transaction(() => { enqueue(u, "character", `character:${u}`, { characterId: addCharacter(u, brief) }); })();
 }

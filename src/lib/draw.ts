@@ -21,6 +21,11 @@ export function timeWords(text: string, from: number, seconds: number): Line[] {
   const weight = (w: string) => [...w].length + 2 + (/[.!?…]["”']?$/.test(w) ? 5 : /[,;:]$/.test(w) ? 2.5 : 0);
   const total = words.reduce((s, w) => s + weight(w), 0);
   let at = from;
+  return toLines(words.map((text) => { const to = at + (weight(text) / total) * seconds, w = { text, from: at, to }; at = to; return w; }));
+}
+
+/** Breaks timed words into short caption lines. */
+export function toLines(words: Word[]): Line[] {
   const lines: Line[] = [];
   let line: Word[] = [];
   const flush = () => {
@@ -28,12 +33,10 @@ export function timeWords(text: string, from: number, seconds: number): Line[] {
     line = [];
   };
   for (const w of words) {
-    const size = [...line.map((x) => x.text), w].join(" ").length;
+    const size = [...line.map((x) => x.text), w.text].join(" ").length;
     if (line.length >= 3 || size > 17) flush();
-    const to = at + (weight(w) / total) * seconds;
-    line.push({ text: w, from: at, to });
-    at = to;
-    if (/[.!?…,;:]["”']?$/.test(w)) flush();
+    line.push(w);
+    if (/[.!?…,;:]["”']?$/.test(w.text)) flush();
   }
   flush();
   return lines;
@@ -255,8 +258,8 @@ function captions(c: SKRSContext2D, lines: Line[], t: number) {
 
 export interface FrameScene {
   layout: Layout; motion: Motion; background: Background; color_a: string; color_b: string; label: string;
-  /** One of these: a drawn prop on a pattern, or a full-screen picture. */
-  prop?: Canvas; picture?: Image; closed: Canvas; open: Canvas; lines: Line[];
+  /** One of these: a drawn prop on a pattern, a full-screen picture, or the current frame of a video clip. */
+  prop?: Canvas; picture?: Image; clip?: Canvas; closed: Canvas; open: Canvas; lines: Line[];
 }
 
 /** `t` is seconds since the start of the scene. */
@@ -269,11 +272,12 @@ export function drawFrame(c: SKRSContext2D, s: FrameScene, t: number, talking: b
   c.translate(W / 2, H / 2);
   c.scale(punch, punch);
   c.translate(-W / 2, -H / 2);
-  if (s.picture) backdrop(c, s.picture, s.motion, t);
+  if (s.clip) c.drawImage(s.clip, 0, 0, W, H);
+  else if (s.picture) backdrop(c, s.picture, s.motion, t);
   else background(c, s.background, s.color_a, s.color_b, t);
   c.restore();
   const face = talking ? s.open : s.closed;
-  if (s.picture) {
+  if (s.picture || s.clip) {
     stand(c, face, s.layout, talking, t, enter(0, 0.28));
     label(c, s.label, enter(0.05, 0.25));
     captions(c, s.lines, t);

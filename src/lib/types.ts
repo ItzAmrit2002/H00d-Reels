@@ -9,7 +9,11 @@ export type Background = (typeof BACKGROUNDS)[number];
 export interface Profile {
   user_id: string; niche: string; audience: string; language: string; tone: string; humor: string; visual_style: string;
   exclusions: string; length_seconds: number; voice: string; voice_rate: number; music: number; post_time: string;
+  picture_maker: "google" | "mac";
+  /** How many scenes of a new Reel become AI video. */
+  clips: number; clip_quality: ClipQuality;
 }
+export type ClipQuality = "standard" | "sharp" | "best";
 export interface Concept { id: string; user_id: string; title: string; hook: string; premise: string; status: string }
 export type ReelStatus = "draft" | "queued" | "rendering" | "ready" | "scheduled" | "publishing" | "published" | "failed";
 export interface Reel {
@@ -17,7 +21,7 @@ export interface Reel {
   caption: string; hashtags: string; character_brief: string; character_svg: string | null; character_talk_svg: string | null;
   voice: string; voice_rate: number; music: number; is_sample: number; render_file: string | null; render_version: number | null;
   checks: string | null; error: string | null; created_at: number;
-  /** "pictures": a cut-out character over FLUX pictures. "drawn": everything drawn by Claude. */
+  /** "pictures": a cut-out character over pictures from an image model. "drawn": everything drawn by Claude. */
   style: "drawn" | "pictures"; character_id: string | null;
   /** The style taken from a reference video, copied here so later changes to the reference don't matter. */
   reference: string | null;
@@ -34,7 +38,7 @@ export interface VideoReference {
 export interface Character {
   id: string; user_id: string; brief: string; closed_file: string | null; open_file: string | null; active: number; created_at: number;
   /** The art style, or nothing for the usual one. */
-  look: string | null;
+  look: string | null; made_by: string | null;
 }
 export interface Scene {
   id: string; reel_id: string; position: number; narration: string; on_screen_text: string; layout: Layout; motion: Motion;
@@ -43,7 +47,14 @@ export interface Scene {
   prop_brief: string; picture_file: string | null;
   /** Who speaks, in Reels with a cast. */
   cast_id: string | null;
+  /** AI video: what moves, whether it's wanted, the finished clip, and an order that is still being made. */
+  movement: string | null; animate: number; clip_file: string | null; clip_job: string | null;
+  /** Counts up to get another reading of the same words. */
+  voice_take: number;
 }
+/** A scene before it's saved. */
+export type NewScene = Omit<Scene, "id" | "reel_id" | "position" | "picture_file" | "cast_id" | "movement" | "animate" | "clip_file" | "clip_job" | "voice_take">
+  & { cast_id?: string | null; movement?: string | null; animate?: number };
 export type ScheduleStatus = "scheduled" | "publishing" | "published" | "due" | "posted_by_hand" | "failed" | "cancelled";
 export interface Schedule {
   id: string; user_id: string; reel_id: string; idempotency_key: string; mode: "instagram" | "manual" | "youtube"; render_file: string;

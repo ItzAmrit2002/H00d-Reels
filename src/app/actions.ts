@@ -3,6 +3,12 @@ import Anthropic from "@anthropic-ai/sdk";
 import { revalidatePath } from "next/cache";
 import { rm } from "node:fs/promises";
 import { MODEL } from "@/lib/claude";
+import { cloudVoices, isCloud, voicesFor } from "@/lib/voice";
+import { readAccount, refreshVoices, speak } from "@/lib/elevenlabs";
+import { ShownError } from "@/lib/errors";
+import { checkGoogleKey } from "@/lib/google";
+import { CLIPS, checkPrunaKey } from "@/lib/pruna";
+import { forgetKey, hasKey, saveKey, type Service } from "@/lib/services";
 import { encrypt } from "@/lib/crypto";
 import { currentUserId, db } from "@/lib/db";
 import { instagram, InstagramError } from "@/lib/instagram";
@@ -10,7 +16,6 @@ import { MEDIA_DIR } from "@/lib/paths";
 import { youtubeId } from "@/lib/references";
 import * as studio from "@/lib/studio";
 import type { Places } from "@/lib/types";
-import { voiceProvider } from "@/lib/voice";
 import { YouTubeError } from "@/lib/youtube";
 import { disconnectYouTube, startSignIn } from "@/lib/youtube-account";
 
@@ -22,7 +27,7 @@ async function attempt(f: (user: string) => Result | void | Promise<Result | voi
     revalidatePath("/", "layout");
     return r ?? {};
   } catch (e) {
-    if (e instanceof studio.UserError || e instanceof InstagramError || e instanceof YouTubeError) return { error: e.message };
+    if (e instanceof studio.UserError || e instanceof ShownError || e instanceof InstagramError || e instanceof YouTubeError) return { error: e.message };
     console.error(e);
     return { error: "Something went wrong. The details are in the terminal window." };
   }
@@ -46,6 +51,7 @@ export const retryScript = async (id: string) => attempt((u) => studio.retryScri
 export const saveReel = async (id: string, input: Parameters<typeof studio.editReel>[2]) => attempt((u) => studio.editReel(u, id, input));
 export const rewrite = async (id: string, what: Parameters<typeof studio.requestRewrite>[2]) => attempt((u) => studio.requestRewrite(u, id, what));
 export const render = async (id: string) => attempt((u) => studio.requestRender(u, id));
+export const another = async (id: string, sceneId: string, what: "voice" | "clip") => attempt((u) => studio.another(u, id, sceneId, what === "clip" ? "clip" : "voice"));
 export const approve = async (id: string) => attempt((u) => studio.approve(u, id));
 export const schedule = async (id: string, time: string, to: Places) => attempt((u) => studio.schedule(u, id, time, {
   instagram: to.instagram === "instagram" || to.instagram === "manual" ? to.instagram : null,
@@ -67,7 +73,7 @@ export async function saveProfile(_: Result, form: FormData): Promise<Result> {
     const text = (k: string, max = 500) => String(form.get(k) ?? "").trim().slice(0, max);
     const number = (k: string, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number(form.get(k)) || lo)));
     if (!text("niche")) throw new studio.UserError("Describe your niche.");
-    const voices = await voiceProvider.list();
+    const voices = await voicesFor(u, [studio.getProfile(u).voice]);
     if (!voices.some((v) => v.name === text("voice"))) throw new studio.UserError("Pick a voice from the list.");
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(text("post_time"))) throw new studio.UserError("Pick a posting time.");
     try { new Intl.DateTimeFormat("en", { timeZone: text("timezone") }); } catch { throw new studio.UserError("Pick a timezone from the list."); }
@@ -81,8 +87,6 @@ export async function saveProfile(_: Result, form: FormData): Promise<Result> {
 
 export async function saveClaude(_: Result, form: FormData): Promise<Result> {
   return attempt(async (u) => {
-    const limit = Number(form.get("limit"));
-    if (!(limit >= 0 && limit <= 1000)) throw new studio.UserError("Set a monthly limit between $0 and $1,000.");
     const key = String(form.get("key") ?? "").trim();
     if (key) {
       try {
@@ -94,10 +98,63 @@ export async function saveClaude(_: Result, form: FormData): Promise<Result> {
       }
       db.prepare("UPDATE users SET claude_key_enc = ? WHERE id = ?").run(encrypt(key), u);
     }
-    db.prepare("UPDATE users SET monthly_limit_usd = ? WHERE id = ?").run(limit, u);
     return { ok: key ? "Key checked and saved" : "Saved" };
   });
 }
+
+export async function saveBudget(_: Result, form: FormData): Promise<Result> {
+  return attempt((u) => {
+    const limit = Number(form.get("limit"));
+    if (!String(form.get("limit") ?? "").trim() || !(limit >= 0 && limit <= 1000)) throw new studio.UserError("Set a monthly limit between $0 and $1,000.");
+    db.prepare("UPDATE users SET monthly_limit_usd = ? WHERE id = ?").run(limit, u);
+    return { ok: "Saved" };
+  });
+}
+
+/** The key from a form. Empty means "keep the saved one". */
+function keyFrom(form: FormData): string {
+  const key = String(form.get("key") ?? "").trim();
+  if (/\s/.test(key) || key.length > 500) throw new studio.UserError("That doesn't look like an API key. Copy it again.");
+  return key;
+}
+
+export async function saveElevenLabs(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const key = keyFrom(form);
+    if (!key) return hasKey(u, "elevenlabs") ? { ok: "Saved" } : { error: "Paste your ElevenLabs key first." };
+    const account = await readAccount(key), mine = studio.getProfile(u).voice;
+    if (!account.voices.length) throw new studio.UserError("This ElevenLabs account has no voices yet. Add one there first.");
+    // A calm English narrator is a sensible start. It can be changed under Your Reels.
+    const start = account.voices.find((v) => v.locale.startsWith("en") && /narrat|educat/i.test(v.use)) ?? account.voices.find((v) => v.locale.startsWith("en")) ?? account.voices[0];
+    await speak(key, start.id, "Ready.", 1); // proves that this plan and key may speak
+    saveKey(u, "elevenlabs", key, account);
+    if (isCloud(mine) && cloudVoices(u).some((v) => v.name === mine)) return { ok: "Key checked and saved" };
+    db.prepare("UPDATE profiles SET voice = ? WHERE user_id = ?").run(`eleven:${start.id}`, u);
+    return { ok: `Key checked. New Reels use the voice ${start.name}. You can change it under Your Reels.` };
+  });
+}
+export const refreshElevenLabs = async () => attempt(async (u) => { await refreshVoices(u); });
+
+export async function saveGoogle(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const key = keyFrom(form), had = hasKey(u, "google"), maker = form.get("maker");
+    if (key) { await checkGoogleKey(key); saveKey(u, "google", key); } else if (!had) return { error: "Paste your Google key first." };
+    db.prepare("UPDATE profiles SET picture_maker = ? WHERE user_id = ?").run(had && maker === "mac" ? "mac" : "google", u);
+    return { ok: key ? "Key checked and saved" : "Saved" };
+  });
+}
+
+export async function savePruna(_: Result, form: FormData): Promise<Result> {
+  return attempt(async (u) => {
+    const key = keyFrom(form), clips = Math.min(12, Math.max(0, Math.round(Number(form.get("clips")) || 0))), quality = String(form.get("quality"));
+    if (!Object.hasOwn(CLIPS, quality)) throw new studio.UserError("Pick a quality from the list.");
+    if (key) { await checkPrunaKey(key); saveKey(u, "pruna", key); } else if (!hasKey(u, "pruna")) return { error: "Paste your Pruna key first." };
+    db.prepare("UPDATE profiles SET clips = ?, clip_quality = ? WHERE user_id = ?").run(clips, quality, u);
+    return { ok: key ? "Key checked and saved" : "Saved" };
+  });
+}
+
+export const removeService = async (s: Service) => attempt((u) => { forgetKey(u, s); });
 
 export const removeClaudeKey = async () => attempt((u) => { db.prepare("UPDATE users SET claude_key_enc = NULL WHERE id = ?").run(u); });
 
@@ -151,7 +208,7 @@ export const deleteEverything = async () => attempt(async (u) => {
   }
   await disconnectYouTube(u);
   db.transaction(() => {
-    for (const t of ["schedules", "assets", "reels", "characters", "video_references", "concepts", "jobs", "usage_events", "instagram_accounts", "profiles"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(u);
+    for (const t of ["schedules", "assets", "reels", "characters", "video_references", "concepts", "jobs", "usage_events", "service_keys", "instagram_accounts", "profiles"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(u);
     db.prepare("DELETE FROM users WHERE id = ?").run(u);
   })();
   await rm(MEDIA_DIR, { recursive: true, force: true });

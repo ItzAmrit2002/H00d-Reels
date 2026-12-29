@@ -3,17 +3,24 @@ import { randomInt, randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { castScript, ContentError, drawArt, MODEL, rewriteCaption, rewriteScene, studyReference, writeConcepts, writeScript } from "../lib/claude";
+import { castScript, drawArt, MODEL, rewriteCaption, rewriteScene, studyReference, writeConcepts, writeScript } from "../lib/claude";
+import { dropClip, makeClips } from "../lib/clips";
 import { db, newId } from "../lib/db";
+import { refreshVoices, voiceAccount } from "../lib/elevenlabs";
+import { ShownError } from "../lib/errors";
+import { drawPicture, IMAGE_LICENSE, IMAGE_NAME } from "../lib/google";
+import { narrate } from "../lib/narrate";
 import { MEDIA_DIR } from "../lib/paths";
-import { characterPrompt, makePictures, PictureError, PICTURE_LICENSE, PICTURE_MODEL, scenePrompt, stopPictures } from "../lib/pictures";
+import { characterPrompt, drawCharacter, makePictures, pictureMaker, PICTURE_LICENSE, PICTURE_MODEL, scenePrompt, stopPictures } from "../lib/pictures";
+import { CLIP_LICENSE, CLIP_NAME } from "../lib/pruna";
 import { checkConnection, runSchedules } from "../lib/publish";
 import { checkYouTube, runYouTube } from "../lib/publish-youtube";
 import { coverFile, readVideo, readYoutube, uploadPath } from "../lib/references";
-import { renderReel } from "../lib/render";
-import { addCharacter, chooseCharacter, getCast, getCharacter, getProfile, getReel, getReferences, getScenes, insertScenes, recordAsset, setStatus, touch } from "../lib/studio";
+import { renderReel, sceneSeconds } from "../lib/render";
+import { hasKey, pool } from "../lib/services";
+import { addCharacter, chooseCharacter, getCast, getCharacter, getProfile, getReel, getReferences, getScenes, insertScenes, pickMoving, recordAsset, setStatus, speakersOf, touch, wantedClips } from "../lib/studio";
 import type { Character, Concept, Job, Reel, Scene, VideoStyle } from "../lib/types";
-import { matchVoice, voiceProvider } from "../lib/voice";
+import { castingVoices, matchVoice } from "../lib/voice";
 
 const me = randomUUID();
 const CLAUDE_TERMS = "Generated for you by Claude under Anthropic's terms";
@@ -42,11 +49,44 @@ async function drawMissing(job: Job, needCharacter: boolean, missing: Scene[], i
   })();
 }
 
+async function savePicture(job: Job, reel: Reel, s: Scene, file: string, by: string, license: string) {
+  await dropClip(s);
+  db.prepare("UPDATE scenes SET picture_file = ? WHERE id = ?").run(file, s.id);
+  recordAsset(job.user_id, reel.id, `picture for scene ${s.position + 1}`, by, license, file);
+  if (s.picture_file) await rm(path.join(MEDIA_DIR, s.picture_file), { force: true });
+}
+
+/** The same with Nano Banana 3: characters one by one, because each needs two pictures, then three scenes at a time. */
+async function pictureOnline(job: Job, characters: Character[], scenes: Scene[], instruction: string) {
+  const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = styleOf(reel)?.look ?? null;
+  for (const [i, c] of characters.entries()) {
+    progress(job, `Drawing character ${i + 1} of ${characters.length}`);
+    await drawOnline(job.user_id, c);
+  }
+  let made = 0;
+  const said = () => progress(job, `Drawing scene picture ${Math.min(scenes.length, made + 1)} of ${scenes.length}`);
+  if (scenes.length) said();
+  await pool(scenes, 3, async (s) => {
+    const p = await drawPicture(job.user_id, "scene picture", scenePrompt(s.prop_brief, style, look, instruction), "9:16"), file = `${reel.id}-p-${randomUUID().slice(0, 8)}.${p.type}`;
+    await writeFile(path.join(MEDIA_DIR, file), p.data);
+    await savePicture(job, reel, s, file, IMAGE_NAME, IMAGE_LICENSE);
+    made++;
+    said();
+  });
+}
+async function drawOnline(u: string, c: Character, on: (step: "mouth" | "retry") => void = () => {}) {
+  const { prompt, closed, open } = characterTask(c);
+  await drawCharacter(u, { id: c.id, prompt, closed, open }, on);
+  saveCharacter(c.id, IMAGE_NAME);
+}
+
 /** Draws missing characters and scene pictures. Each is saved as it finishes, so a retry only makes the rest. */
 async function pictureMissing(job: Job, characters: Character[], scenes: Scene[], instruction = "") {
+  if (pictureMaker(job.user_id) === "google") return pictureOnline(job, characters, scenes, instruction);
   const reel = getReel(job.user_id, job.subject)!, style = getProfile(job.user_id).visual_style, look = styleOf(reel)?.look ?? null;
   const files = new Map(scenes.map((s) => [s.id, `${reel.id}-p-${randomUUID().slice(0, 8)}.png`]));
   const total = characters.length + scenes.length;
+  const saves: Promise<void>[] = [];
   let made = 0;
   const said = () => {
     const left = Math.max(0, characters.length - made) * 5 + Math.min(scenes.length, total - made) * 2.7;
@@ -59,15 +99,12 @@ async function pictureMissing(job: Job, characters: Character[], scenes: Scene[]
     ({ done }) => {
       const c = characters.find((x) => x.id === done), s = scenes.find((x) => x.id === done);
       if (!c && !s) return;
-      if (c) saveCharacter(c.id);
-      if (s) {
-        db.prepare("UPDATE scenes SET picture_file = ? WHERE id = ?").run(files.get(s.id), s.id);
-        recordAsset(job.user_id, reel.id, `picture for scene ${s.position + 1}`, PICTURE_MODEL, PICTURE_LICENSE, files.get(s.id)!);
-        if (s.picture_file) void rm(path.join(MEDIA_DIR, s.picture_file), { force: true });
-      }
+      if (c) saveCharacter(c.id, PICTURE_MODEL);
+      if (s) saves.push(savePicture(job, reel, s, files.get(s.id)!, PICTURE_MODEL, PICTURE_LICENSE));
       if (++made < total) said();
     },
   );
+  await Promise.all(saves);
   if (made < total) throw new Error("Some pictures weren't made. Render again to make the rest.");
 }
 
@@ -77,14 +114,18 @@ const characterTask = (c: Character) => ({
   id: c.id, kind: "character" as const, prompt: characterPrompt(c.brief, c.look), seed: randomInt(2 ** 31 - 8),
   closed: path.join(MEDIA_DIR, faceFiles(c.id).closed), open: path.join(MEDIA_DIR, faceFiles(c.id).open),
 });
-const saveCharacter = (id: string) => db.prepare("UPDATE characters SET closed_file = @closed, open_file = @open WHERE id = @id").run({ id, ...faceFiles(id) });
+const saveCharacter = (id: string, made_by: string) => db.prepare("UPDATE characters SET closed_file = @closed, open_file = @open, made_by = @made_by WHERE id = @id").run({ id, made_by, ...faceFiles(id) });
 
 async function makeCharacter(u: string, job: Job, id: string) {
   const c = getCharacter(u, id);
   if (!c) return;
   progress(job, "Making your character. Step 1 of 2");
-  await makePictures([characterTask(c)], ({ step }) => { if (step) progress(job, step === "mouth" ? "Teaching it to talk. Step 2 of 2" : "That one didn't work. Trying another"); });
-  saveCharacter(id);
+  const tell = (step: "mouth" | "retry") => progress(job, step === "mouth" ? "Teaching it to talk. Step 2 of 2" : "That one didn't work. Trying another");
+  if (pictureMaker(u) === "google") await drawOnline(u, c, tell);
+  else {
+    await makePictures([characterTask(c)], ({ step }) => { if (step) tell(step); });
+    saveCharacter(id, PICTURE_MODEL);
+  }
   chooseCharacter(u, id);
 }
 
@@ -108,7 +149,7 @@ const cleanTags = (tags: string[]) => JSON.stringify(tags.map((h) => h.replace(/
 /** Splits the user's own script into scenes and casts it. Nothing is drawn until they render. */
 async function castOwnScript(u: string, job: Job, reel: Reel, script: string) {
   progress(job, "Claude is planning the characters and scenes");
-  const voices = await voiceProvider.list(), style = styleOf(reel);
+  const voices = await castingVoices(u), style = styleOf(reel);
   const s = await castScript(getProfile(u), script, reel.character_id ? reel.character_brief : null, voices, style);
   db.transaction(() => {
     db.prepare("DELETE FROM reel_cast WHERE reel_id = ?").run(reel.id);
@@ -120,7 +161,7 @@ async function castOwnScript(u: string, job: Job, reel: Reel, script: string) {
     });
     db.prepare("UPDATE reels SET title = ?, caption = ?, hashtags = ?, left_out = ?, character_brief = ? WHERE id = ?")
       .run(s.title, s.caption, cleanTags(s.hashtags), JSON.stringify(s.leftOut), s.cast.map((c) => `${c.name}: ${c.brief}`).join("; ") || reel.character_brief, reel.id);
-    insertScenes(reel.id, s.scenes.map(({ speaker, ...x }) => ({ ...x, prop_svg: null, cast_id: (cast.find((c) => c.name === speaker?.toLowerCase()) ?? cast[0])?.id ?? null })));
+    insertScenes(reel.id, pickMoving(s.scenes, wantedClips(u)).map(({ speaker, ...x }) => ({ ...x, prop_svg: null, cast_id: (cast.find((c) => c.name === speaker?.toLowerCase()) ?? cast[0])?.id ?? null })));
     recordAsset(u, reel.id, "script", "Written by you", "Yours", script);
     recordAsset(u, reel.id, "scene plan and caption", MODEL, CLAUDE_TERMS, JSON.stringify(s));
     if (style) recordAsset(u, reel.id, "style reference", style.title, "Style only, nothing copied", reel.reference!);
@@ -156,7 +197,7 @@ async function work(job: Job) {
     db.transaction(() => {
       db.prepare("UPDATE reels SET title = ?, character_brief = ?, caption = ?, hashtags = ? WHERE id = ?")
         .run(s.title, s.character_brief, s.caption, cleanTags(s.hashtags), reel.id);
-      insertScenes(reel.id, s.scenes.map((x) => ({ ...x, prop_svg: null })));
+      insertScenes(reel.id, pickMoving<(typeof s.scenes)[number] & { key_moment?: boolean }>(s.scenes, pictures ? wantedClips(u) : 0).map((x) => ({ ...x, prop_svg: null })));
       recordAsset(u, reel.id, "script", MODEL, CLAUDE_TERMS, JSON.stringify(s));
     })();
   } else if (job.kind === "caption") {
@@ -174,27 +215,31 @@ async function work(job: Job) {
       const s = await rewriteScene(profile, reel, scenes, scene, input.instruction);
       // The prop belongs to the old text, so it is drawn again at the next render.
       db.prepare(`UPDATE scenes SET narration = @narration, on_screen_text = @on_screen_text, layout = @layout, motion = @motion, background = @background,
-        color_a = @color_a, color_b = @color_b, prop_brief = @prop_brief, prop_svg = NULL, picture_file = NULL WHERE id = @id`).run({ ...s, id: scene.id });
+        color_a = @color_a, color_b = @color_b, prop_brief = @prop_brief, movement = @movement, prop_svg = NULL, picture_file = NULL WHERE id = @id`).run({ movement: null, ...s, id: scene.id });
+      await dropClip(scene);
       if (scene.picture_file) await rm(path.join(MEDIA_DIR, scene.picture_file), { force: true });
     }
     touch(reel.id);
   } else {
     db.prepare("UPDATE reels SET status = 'rendering' WHERE id = ?").run(reel.id);
     setStatus(reel.id, "rendering", "app");
+    // The voiceover comes first: it's the cheapest step, and the clips have to match its length.
+    const speakers = speakersOf(reel, getScenes(reel.id));
+    const voice = await narrate(u, reel, getScenes(reel.id), speakers.map((s) => s.voice), (t) => progress(job, t));
     const missing = getScenes(reel.id).filter((s) => !(pictures ? s.picture_file : s.prop_svg));
     const cast = getCast(reel.id);
     const undrawn = cast.map((c) => getCharacter(u, c.character_id)!).filter((c) => !c.closed_file);
     if (pictures) { if (undrawn.length + missing.length) await pictureMissing(job, undrawn, missing); }
     else if (!reel.character_svg || missing.length) await drawMissing(job, !reel.character_svg, missing);
-    const fresh = getReel(u, reel.id)!;
-    const { file, checks } = await renderReel(fresh, getScenes(reel.id), getScenes(reel.id).map((s) => {
-      const who = cast.find((c) => c.id === s.cast_id) ?? cast[0];
-      return { character: pictures ? getCharacter(u, who?.character_id ?? reel.character_id!)! : null, voice: who?.voice ?? fresh.voice };
-    }), (t) => progress(job, t));
+    const seconds = sceneSeconds(voice.takes);
+    const clipNote = pictures && hasKey(u, "pruna") ? await makeClips(u, reel.id, getScenes(reel.id), seconds, profile.clip_quality, (t) => progress(job, t),
+      (s, file) => recordAsset(u, reel.id, `video clip for scene ${s.position + 1}`, CLIP_NAME, CLIP_LICENSE, file)) : null;
+    const fresh = getReel(u, reel.id)!, drawn = speakers.map((s) => (pictures ? getCharacter(u, s.characterId!)! : null));
+    const { file, checks } = await renderReel(fresh, getScenes(reel.id), drawn, voice.takes, [voice.license, ...(clipNote ? [clipNote] : [])], (t) => progress(job, t));
     db.transaction(() => {
       db.prepare("UPDATE reels SET status = 'ready', render_file = ?, render_version = version, checks = ?, error = NULL WHERE id = ?").run(file, JSON.stringify(checks), reel.id);
-      recordAsset(u, reel.id, "voiceover", `${voiceProvider.id}: ${cast.map((c) => c.voice).join(", ") || fresh.voice}`, voiceProvider.license, file);
-      if (pictures) recordAsset(u, reel.id, "character", PICTURE_MODEL, PICTURE_LICENSE, cast.map((c) => c.character_id).join() || reel.character_id!);
+      recordAsset(u, reel.id, "voiceover", voice.source, voice.terms, file);
+      for (const by of new Set(drawn.filter((c) => !!c).map((c) => c.made_by ?? PICTURE_MODEL))) recordAsset(u, reel.id, "character", by, by === IMAGE_NAME ? IMAGE_LICENSE : PICTURE_LICENSE, file);
       if (fresh.music) recordAsset(u, reel.id, "music", "Beat synthesized by this app", "Original, free to use", file);
       setStatus(reel.id, "ready", "app", `Version ${fresh.version}`);
     })();
@@ -212,8 +257,8 @@ async function jobs(which: "IN" | "NOT IN") {
       await work(job);
       db.prepare("UPDATE jobs SET status = 'done' WHERE id = ?").run(job.id);
     } catch (e) {
-      const message = e instanceof ContentError || e instanceof PictureError ? e.message : `Something went wrong: ${(e as Error).message}`;
-      if (!(e instanceof ContentError || e instanceof PictureError)) console.error(`[worker] ${job.kind} failed:`, e);
+      const message = e instanceof ShownError ? e.message : `Something went wrong: ${(e as Error).message}`;
+      if (!(e instanceof ShownError)) console.error(`[worker] ${job.kind} failed:`, e);
       db.prepare("UPDATE jobs SET status = 'failed', error = ? WHERE id = ?").run(message, job.id);
       if (job.kind === "render") {
         db.prepare("UPDATE reels SET status = 'failed', error = ? WHERE id = ?").run(message, job.subject);
@@ -248,6 +293,17 @@ async function shorts() {
   }
 }
 
+/** New voices and the remaining credits show up in the app within a quarter of an hour. */
+async function voicesLoop() {
+  for (;;) {
+    for (const { id } of db.prepare("SELECT id FROM users").all() as { id: string }[]) {
+      const now = voiceAccount(id);
+      if (now && Date.now() - now.at > 15 * 60_000) await refreshVoices(id).catch((e) => console.error("[worker] ElevenLabs:", (e as Error).message));
+    }
+    await sleep(5 * 60_000);
+  }
+}
+
 for (let tries = 0; !hold(); tries++) {
   if (tries > 24) { console.error("[worker] another copy of the app is already running"); process.exit(1); }
   await sleep(1000);
@@ -268,4 +324,4 @@ process.on("SIGTERM", release);
 process.on("SIGINT", release);
 
 console.log(`[worker] ready (writing with ${MODEL})`);
-await Promise.all([jobs("IN"), jobs("NOT IN"), posts(), shorts()]);
+await Promise.all([jobs("IN"), jobs("NOT IN"), posts(), shorts(), voicesLoop()]);
