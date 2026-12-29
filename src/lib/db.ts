@@ -86,12 +86,18 @@ CREATE TABLE IF NOT EXISTS usage_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id), purpose TEXT NOT NULL, model TEXT NOT NULL,
   input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS service_keys (
+  user_id TEXT NOT NULL REFERENCES users(id), service TEXT NOT NULL, key_enc TEXT NOT NULL, info TEXT NOT NULL DEFAULT '{}',
+  checked_at INTEGER NOT NULL, PRIMARY KEY (user_id, service)
+);
 CREATE TABLE IF NOT EXISTS worker_lock (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, beat_at INTEGER NOT NULL);
 `;
 
 const ADDED = [
   ["reels", "style", "TEXT NOT NULL DEFAULT 'drawn'"], ["reels", "character_id", "TEXT"], ["scenes", "picture_file", "TEXT"],
   ["scenes", "cast_id", "TEXT"], ["characters", "look", "TEXT"], ["reels", "reference", "TEXT"], ["reels", "left_out", "TEXT"],
+  ["profiles", "picture_maker", "TEXT NOT NULL DEFAULT 'mac'"], ["profiles", "clips", "INTEGER NOT NULL DEFAULT 3"], ["profiles", "clip_quality", "TEXT NOT NULL DEFAULT 'standard'"],
+  ["characters", "made_by", "TEXT"], ["scenes", "movement", "TEXT"], ["scenes", "animate", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "clip_file", "TEXT"], ["scenes", "clip_job", "TEXT"], ["scenes", "voice_take", "INTEGER NOT NULL DEFAULT 0"],
   ["schedules", "title", "TEXT"], ["schedules", "visibility", "TEXT"], ["schedules", "for_kids", "INTEGER"],
 ] as const;
 
@@ -125,7 +131,7 @@ export function currentUserId(): string {
     id, Intl.DateTimeFormat().resolvedOptions().timeZone, Date.now(),
   );
   db.prepare(
-    `INSERT OR IGNORE INTO profiles VALUES (?, '', '', 'English', 'Clear and friendly', 'Low', 'Colorful and clean', '', 30, 'Samantha', 205, 1, '18:00')`,
+    `INSERT OR IGNORE INTO profiles (user_id, niche, audience, language, tone, humor, visual_style, exclusions, length_seconds, voice, voice_rate, music, post_time) VALUES (?, '', '', 'English', 'Clear and friendly', 'Low', 'Colorful and clean', '', 30, 'Samantha', 205, 1, '18:00')`,
   ).run(id);
   return id;
 }

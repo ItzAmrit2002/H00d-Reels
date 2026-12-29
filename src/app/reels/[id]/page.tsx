@@ -6,10 +6,14 @@ import { Status, statusOf } from "@/app/status";
 import { Icon } from "@/app/icons";
 import { Act, Copy, Refresh, SavedOnly, Working } from "@/app/ui";
 import { currentUserId, db } from "@/lib/db";
-import { getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob } from "@/lib/studio";
+import { limitOf, spentThisMonth } from "@/lib/budget";
+import { pictureMaker } from "@/lib/pictures";
+import { CLIPS } from "@/lib/pruna";
+import { hasKey } from "@/lib/services";
+import { getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender } from "@/lib/studio";
 import { formatTime, nextSlot } from "@/lib/time";
 import type { Check, Schedule } from "@/lib/types";
-import { matchVoice, voiceProvider } from "@/lib/voice";
+import { isCloud, matchVoice, voicesFor } from "@/lib/voice";
 import { getYouTube } from "@/lib/youtube-account";
 import { Editor, RenderAgain, SchedulePicker } from "./editor";
 
@@ -59,10 +63,11 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
   const youtube = getYouTube(u), channel = youtube?.status === "connected" ? youtube.channel_title : null;
   const events = db.prepare("SELECT * FROM status_events WHERE reel_id = ? ORDER BY id DESC").all(reel.id) as { id: number; status: string; actor: string; note: string; created_at: number }[];
   const assets = db.prepare("SELECT kind, source, license FROM assets WHERE reel_id = ? GROUP BY kind ORDER BY MAX(created_at)").all(reel.id) as { kind: string; source: string; license: string }[];
-  const voices = await voiceProvider.list(), voice = matchVoice(voices, reel.voice), short = (n: string) => n.replace(/ \(.*$/, "");
-  const cast = getCast(reel.id).map((c) => { const who = getCharacter(u, c.character_id); return { id: c.id, name: c.name, voice: matchVoice(voices, c.voice), brief: who?.brief ?? "", picture: who?.closed_file ? `/media/picture/${who.id}` : null }; });
+  const members = getCast(reel.id), voices = await voicesFor(u, [reel.voice, ...members.map((c) => c.voice)]), voice = matchVoice(voices, reel.voice), short = (n: string) => n.replace(/ \(.*$/, "");
+  const cast = members.map((c) => { const who = getCharacter(u, c.character_id); return { id: c.id, name: c.name, voice: matchVoice(voices, c.voice), brief: who?.brief ?? "", picture: who?.closed_file ? `/media/picture/${who.id}` : null }; });
   const leftOut = JSON.parse(reel.left_out ?? "[]") as string[], reference = reel.reference ? JSON.parse(reel.reference) as { title: string } : null;
-  const toDraw = cast.filter((c) => !c.picture).length * 5 + (reel.style === "pictures" ? scenes.filter((x) => !x.picture_file).length * 2.7 : 0);
+  const next = nextRender(u, reel), pruna = hasKey(u, "pruna"), online = pictureMaker(u) === "google", left = Math.max(0, limitOf(u) - spentThisMonth(u));
+  const bill = [next.usd >= 0.005 && `about $${next.usd.toFixed(2)}`, next.credits > 0 && `${next.credits.toLocaleString("en")} voice credits`].filter(Boolean).join(" and ");
   const state = statusOf(reel, posts), stale = !!reel.render_file && reel.render_version !== reel.version;
   const locked = ["scheduled", "publishing", "published"].includes(reel.status) || state === "due";
   const needsRender = !locked && (stale || !reel.render_file || reel.status === "failed" || reel.status === "draft");
@@ -108,7 +113,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
               ) : state === "approved" || state === "missed" ? (
                 picker
               ) : (
-                <p>{cast.length ? "Check the characters and scenes, and change anything you like. Then render the video." : "Read the script and change anything you like. Then render the video."}{toDraw > 3 && ` Drawing takes about ${Math.ceil(toDraw)} minutes and slows this Mac.`}</p>
+                <p>{cast.length ? "Check the characters and scenes, and change anything you like. Then render the video." : "Read the script and change anything you like. Then render the video."}{next.minutes > 3 && ` This takes about ${Math.ceil(next.minutes)} minutes${online ? "" : " and slows this Mac"}.`}{bill && ` It uses ${bill}. You have $${left.toFixed(2)} left this month.`}</p>
               )}
             </>
           )}
@@ -138,7 +143,9 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
             key={`${reel.version}:${job?.id ?? ""}:${job?.status ?? ""}`}
             reel={{ id: reel.id, title: reel.title, caption: reel.caption, hashtags: (JSON.parse(reel.hashtags) as string[]).join(" "), voice, stored_voice: short(voice) === short(reel.voice) ? reel.voice : voice, voice_rate: reel.voice_rate, music: !!reel.music, character: reel.character_brief, character_svg: reel.character_svg, character_picture: reel.style === "pictures" ? `/media/picture/${reel.character_id}` : null, pictures: reel.style === "pictures" }}
             cast={cast}
-            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a }))}
+            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a, animate: !!x.animate, clip: !!x.clip_file, spoken: isCloud(cast.find((c) => c.id === x.cast_id)?.voice ?? cast[0]?.voice ?? voice) }))}
+            clipCost={pruna && reel.style === "pictures" ? CLIPS[profile.clip_quality].usd : null}
+            online={online}
             voices={voices}
             disabled={working || locked}
             needsRender={needsRender}

@@ -1,8 +1,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
+import { hold, spend } from "./budget";
 import { decrypt } from "./crypto";
 import { db } from "./db";
+import { ShownError } from "./errors";
 import { checkSvg } from "./svg";
 import { placePieces, splitScript } from "./script";
 import { BACKGROUNDS, LAYOUTS, MOTIONS, type CastMember, type Concept, type Profile, type Reel, type Scene, type VideoStyle } from "./types";
@@ -15,20 +17,13 @@ const PRICES: Record<string, [number, number]> = {
   "claude-sonnet-5-6": [2, 10], "claude-sonnet-5-5": [2, 10], "claude-haiku-5-5": [0.5, 2.5],
 };
 
-export function spentThisMonth(userId: string): number {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-  return (db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM usage_events WHERE user_id = ? AND created_at >= ?")
-    .get(userId, start) as { s: number }).s;
-}
-
 function clientFor(userId: string): Anthropic {
   const user = db.prepare("SELECT claude_key_enc FROM users WHERE id = ?").get(userId) as { claude_key_enc: string | null };
   return user.claude_key_enc ? new Anthropic({ apiKey: decrypt(user.claude_key_enc) }) : new Anthropic();
 }
 
 /** A message that is safe and useful to show the user. */
-export class ContentError extends Error {}
+export class ContentError extends ShownError {}
 
 async function ask<S extends z.ZodType>(
   userId: string, purpose: string, schema: S, system: string, prompt: string | Anthropic.Beta.BetaContentBlockParam[], effort: "low" | "medium" | "high",
@@ -36,10 +31,8 @@ async function ask<S extends z.ZodType>(
   // Without the SDK's own parser, which would throw before a refusal or the cost could be recorded.
   const { type, schema: shape } = betaZodOutputFormat(schema);
   for (let attempt = 1; ; attempt++) {
-    const limit = (db.prepare("SELECT monthly_limit_usd AS l FROM users WHERE id = ?").get(userId) as { l: number }).l;
-    if (spentThisMonth(userId) >= limit) {
-      throw new ContentError(`Your monthly Claude limit of $${limit.toFixed(2)} is used up. Raise it in Settings to continue.`);
-    }
+    // The cost is only known afterwards, so the last request can go slightly over.
+    hold(userId, 0)();
     let message;
     try {
       const stream = clientFor(userId).beta.messages.stream({
@@ -67,9 +60,7 @@ async function ask<S extends z.ZodType>(
     const u = message.usage;
     const [inPrice, outPrice] = PRICES[message.model] ?? [8, 40];
     const input = u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
-    db.prepare(
-      "INSERT INTO usage_events (user_id, purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES (?,?,?,?,?,?,?)",
-    ).run(userId, purpose, message.model, input, u.output_tokens, (input * inPrice + u.output_tokens * outPrice) / 1e6, Date.now());
+    spend(userId, purpose, message.model, (input * inPrice + u.output_tokens * outPrice) / 1e6, input, u.output_tokens);
 
     if (message.stop_reason === "refusal") {
       throw new ContentError("Claude declined this topic. Change the concept or the instructions and try again.");
@@ -124,17 +115,20 @@ const sceneFields = {
 const SceneText = z.object(sceneFields);
 type SceneOut = z.infer<typeof SceneText>;
 
-// In the "pictures" style Claude only describes places. The pictures themselves are made on this Mac.
+// In the "pictures" style Claude only describes places. An image model makes the pictures, and a video model moves some of them.
 const PictureScene = z.object({
   narration: sceneFields.narration, on_screen_text: sceneFields.on_screen_text, layout: sceneFields.layout, motion: sceneFields.motion,
   picture: z.string().describe("the place behind the character, described for an image model in 25 to 50 words"),
+  movement: z.string().describe("what moves in that picture, for a video model, in 10 to 25 words"),
+  key_moment: z.boolean().describe("true for the two or three scenes where movement helps the viewer most"),
 });
-const fromPicture = ({ picture, ...s }: z.infer<typeof PictureScene>): SceneOut =>
+const fromPicture = ({ picture, ...s }: z.infer<typeof PictureScene>): SceneOut & { movement: string; key_moment: boolean } =>
   ({ ...s, background: "dots", color_a: "#3a4256", color_b: "#4b556d", prop_brief: picture });
 
 const PICTURES = `Each scene gets one full-screen picture made by an image model from your description, and the character is placed in front of it afterwards. Describe a concrete, instantly readable place or situation that shows what the scene is about, with one clear main object, the light and the mood. Put the main object in the upper half or to one side, because the character covers the lower middle. Show a clear floor or ground across the bottom third for it to stand on. Describe only what is visible: the model doesn't know the story, so every description stands on its own.
 Leave the character out of the descriptions. Also leave out people, screens or signs with writing, logos, and recognizable real products or buildings, because the model draws those badly or too close to the original. Make every scene a clearly different place or view.
-layout says where the character stands: character_big is close up in the middle, side_by_side is medium on the left, prop_big is small on the right so the picture leads, character_in_corner is small on the left. motion is how the camera moves over the picture.`;
+layout says where the character stands: character_big is close up in the middle, side_by_side is medium on the left, prop_big is small on the right so the picture leads, character_in_corner is small on the left. motion is how the camera moves over the picture.
+Some scenes become short video clips made from their picture. movement says what moves in it: one clear, physically plausible action of the main object that shows the point of the scene, plus something small like light, water or dust. Use only things that are in the picture. The camera and the ground stay still.`;
 const hashtags = z.array(z.string()).describe("3 to 5 relevant hashtags without the # sign");
 
 const styleText = (style: VideoStyle | null) => style ? `
@@ -169,7 +163,7 @@ export async function studyReference(p: Profile, study: { title: string | null; 
 }
 
 /** Casts and illustrates a script the user wrote. The spoken words come from the script itself, not from Claude. */
-export async function castScript(p: Profile, script: string, mine: string | null, voices: { name: string; locale: string }[], style: VideoStyle | null) {
+export async function castScript(p: Profile, script: string, mine: string | null, voices: { name: string; locale: string; label?: string }[], style: VideoStyle | null) {
   const pieces = splitScript(script);
   const base = {
     title: z.string().describe("short title, only shown inside the app"),
@@ -179,6 +173,7 @@ export async function castScript(p: Profile, script: string, mine: string | null
   const scene = {
     pieces: z.array(z.number().int()).describe("numbers of the pieces spoken in this scene, in order"),
     on_screen_text: sceneFields.on_screen_text, layout: sceneFields.layout, motion: sceneFields.motion, picture: PictureScene.shape.picture,
+    movement: PictureScene.shape.movement, key_moment: PictureScene.shape.key_moment,
   };
   const write = <S extends z.ZodType>(schema: S, cast: string) => ask(p.user_id, "script", schema, RULES,
     `<account>
@@ -211,10 +206,10 @@ ${PICTURES}`, "high");
       }), `Create the cast from the script: one character for each speaker, 3 at most. If more people speak, let minor ones share a character. If nobody is named, create one narrator that fits the story. Only the speaker is on screen in a scene, so give each one a steady side of the frame.
 Each character is drawn once by an image model and then cut out, so describe only its looks: what it is, a strong main color that isn't light gray, its face, arms and legs, and one odd detail. Choose a simple solid shape with a large visible mouth, without wispy hair, see-through parts, writing or logos. The characters must be easy to tell apart. Design every one from scratch, even if the script names someone who already exists, and never describe a real person or a known character.
 Give each character a different voice that suits it and speaks the language of the script:
-${voices.map((v) => `${v.name} [${v.locale}]`).join("\n")}`);
+${voices.map((v) => `${v.label ?? v.name} [${v.locale.replace("_ELEVEN", "")}]`).join("\n")}`);
 
   const placed = placePieces(pieces, out.scenes, out.not_spoken);
-  const scenes = out.scenes.map((s, i) => ({ ...fromPicture({ narration: placed.narration[i], on_screen_text: s.on_screen_text, layout: s.layout, motion: s.motion, picture: s.picture }), speaker: "speaker" in s ? s.speaker as string : null }))
+  const scenes = out.scenes.map((s, i) => ({ ...fromPicture({ narration: placed.narration[i], on_screen_text: s.on_screen_text, layout: s.layout, motion: s.motion, picture: s.picture, movement: s.movement, key_moment: s.key_moment }), speaker: "speaker" in s ? s.speaker as string : null }))
     .filter((s) => s.narration);
   if (!scenes.length || (!mine && !out.cast.length)) throw new ContentError("Claude couldn't turn this script into scenes. Try again.");
   assertAllowed(p, JSON.stringify([out.title, out.caption, out.hashtags, out.cast, out.scenes]));

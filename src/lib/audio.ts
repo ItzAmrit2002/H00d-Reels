@@ -1,12 +1,13 @@
 export const RATE = 48000;
 
-/** Drops silence at both ends, keeping a few milliseconds so words aren't clipped. */
-export function trim(pcm: Int16Array): Int16Array {
+/** Drops silence at both ends, keeping a few milliseconds so words aren't clipped. `from` is how many samples went at the start. */
+export function trim(pcm: Int16Array): { pcm: Int16Array; from: number } {
   const loud = 350, pad = RATE * 0.03;
   let a = 0, b = pcm.length - 1;
   while (a < b && Math.abs(pcm[a]) < loud) a++;
   while (b > a && Math.abs(pcm[b]) < loud) b--;
-  return pcm.slice(Math.max(0, a - pad), Math.min(pcm.length, b + pad));
+  const from = Math.max(0, a - pad);
+  return { pcm: pcm.slice(from, Math.min(pcm.length, b + pad)), from };
 }
 
 function seeded(text: string) {

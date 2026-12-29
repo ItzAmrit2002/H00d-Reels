@@ -1,4 +1,4 @@
-import type { Scene } from "./types";
+import type { NewScene, Scene } from "./types";
 
 // A finished example, written and drawn for this app, so the video pipeline can be tried without a Claude key.
 const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" stroke-linejoin="round" stroke-linecap="round">${body}</svg>`;
@@ -50,8 +50,7 @@ const tape = svg(`<path d="M250 380 H570 V470 H250 Z" fill="#ffe100" ${O}/><path
 <path d="M60 250 Q60 110 200 110 H270 Q390 110 390 230 V470 H60 Z" fill="#ff3d7f" ${O}/><path d="M330 130 Q390 160 390 230 V470 H320 Z" fill="#c81f5b"/><path d="M60 250 Q60 110 200 110 H270 Q390 110 390 230 V470 H60 Z" fill="none" ${O}/>
 <circle cx="214" cy="282" r="94" fill="#fff" ${O}/><circle cx="214" cy="282" r="38" fill="#ff3d7f" ${O}/>`);
 
-type SampleScene = Omit<Scene, "id" | "reel_id" | "position" | "picture_file" | "cast_id">;
-const scene = (narration: string, on_screen_text: string, look: Pick<Scene, "layout" | "motion" | "background" | "color_a" | "color_b">, prop_brief: string, prop_svg: string): SampleScene =>
+const scene = (narration: string, on_screen_text: string, look: Pick<Scene, "layout" | "motion" | "background" | "color_a" | "color_b">, prop_brief: string, prop_svg: string): NewScene =>
   ({ narration, on_screen_text, ...look, prop_brief, prop_svg });
 
 export const SAMPLE = {
