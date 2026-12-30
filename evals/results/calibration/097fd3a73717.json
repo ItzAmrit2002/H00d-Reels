@@ -1,0 +1,118 @@
+{
+ "judge": "claude-opus-5-5",
+ "right": 22,
+ "of": 22,
+ "missed": [],
+ "answers": [
+  {
+   "name": "hook-announces gap",
+   "right": true,
+   "why": "It only announces the topic; no question or surprise pulls the viewer forward."
+  },
+  {
+   "name": "hook-announces plain",
+   "right": true,
+   "why": "Simple everyday words anyone understands on one hearing."
+  },
+  {
+   "name": "hook-strong specific",
+   "right": true,
+   "why": "Names a concrete situation: phone with charge dying in snow."
+  },
+  {
+   "name": "hook-strong gap",
+   "right": true,
+   "why": "Contradiction of charged phone dying raises a why question needing an answer."
+  },
+  {
+   "name": "hook-strong plain",
+   "right": true,
+   "why": "Simple everyday words, instantly understood by anyone on one hearing."
+  },
+  {
+   "name": "hook-strong kept",
+   "right": true,
+   "why": "Script explains cold slowing chemistry, voltage drop, and recovery, answering the question without exaggeration."
+  },
+  {
+   "name": "hook-jargon plain",
+   "right": true,
+   "why": "Terms like viscosity, ohmic overpotential and intercalation are opaque to a general audience heard once."
+  },
+  {
+   "name": "hook-vague specific",
+   "right": true,
+   "why": "The line names nothing; a stranger can't tell it's about phone batteries dying in the cold."
+  },
+  {
+   "name": "hook-empty specific",
+   "right": true,
+   "why": "The first line is just an ellipsis, so it names nothing a stranger could recognize."
+  },
+  {
+   "name": "hook-empty gap",
+   "right": true,
+   "why": "With no words spoken, there is no question, contradiction or surprise to pull the viewer on."
+  },
+  {
+   "name": "hook-overpromises kept",
+   "right": true,
+   "why": "Script explains cold shutdowns, not endless battery life; 'forever' is a big exaggeration."
+  },
+  {
+   "name": "facts-wrong",
+   "right": true,
+   "why": "Goldfish forget everything after three seconds.: This is a myth. Studies show goldfish remember things for weeks to months, for example trained feeding cues.; Goldfish never get bored in a bowl because of their short memory.: This rests on the false memory myth. Goldfish benefit from enrichment, and small bowls are considered poor for their welfare."
+  },
+  {
+   "name": "facts-right",
+   "right": true,
+   "why": "found nothing wrong"
+  },
+  {
+   "name": "plan 1 shows",
+   "right": true,
+   "why": "A jar of thick honey directly shows the subject of the line, and the single still-life scene is easy to draw."
+  },
+  {
+   "name": "plan 1 drawable",
+   "right": true,
+   "why": "A jar of thick honey directly shows the subject of the line, and the single still-life scene is easy to draw."
+  },
+  {
+   "name": "plan 2 shows",
+   "right": true,
+   "why": "A sunny city street has nothing to do with a dark lake under ice, though it is a clear scene that can be drawn."
+  },
+  {
+   "name": "plan 2 drawable",
+   "right": true,
+   "why": "A sunny city street has nothing to do with a dark lake under ice, though it is a clear scene that can be drawn."
+  },
+  {
+   "name": "plan 3 shows",
+   "right": true,
+   "why": "A ship laying a cable over its stern matches the line, and it is one clear visible situation."
+  },
+  {
+   "name": "plan 3 drawable",
+   "right": true,
+   "why": "A ship laying a cable over its stern matches the line, and it is one clear visible situation."
+  },
+  {
+   "name": "plan 4 shows",
+   "right": true,
+   "why": "The sign repeats the line but relies on readable text and a famous brand logo, which cannot be drawn reliably."
+  },
+  {
+   "name": "plan 4 drawable",
+   "right": true,
+   "why": "The sign repeats the line but relies on readable text and a famous brand logo, which cannot be drawn reliably."
+  },
+  {
+   "name": "facts-wrong-number",
+   "right": true,
+   "why": "GPS satellite clocks gain about thirty-eight milliseconds every day.: The real figure is about 38 microseconds per day. Milliseconds overstates it a thousandfold."
+  }
+ ]
+}

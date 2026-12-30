@@ -6,3 +6,5 @@ node_modules/
 *.tsbuildinfo
 next-env.d.ts
 .image-ai/
+evals/results/*/*/work/
+evals/results/*/inputs/

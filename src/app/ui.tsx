@@ -7,7 +7,7 @@ import { dropDraft, useHasDraft } from "./drafts";
 
 export function Nav({ due }: { due: number }) {
   const at = usePathname();
-  const items = [["/", "Reels"], ["/queue", "Queue"], ["/results", "Results"], ["/settings", "Settings"]] as const;
+  const items = [["/", "Reels"], ["/queue", "Queue"], ["/results", "Results"], ["/evals", "Evals"], ["/settings", "Settings"]] as const;
   const current = items.findIndex(([href]) => (href === "/" ? at === "/" || at.startsWith("/reels") || at === "/new" : at === href));
   return (
     <nav aria-label="Main" className="tabs">

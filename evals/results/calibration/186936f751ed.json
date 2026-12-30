@@ -1,0 +1,170 @@
+{
+ "judge": "claude-opus-5-5",
+ "right": 31,
+ "of": 32,
+ "missed": [
+  "plan 5 fit"
+ ],
+ "answers": [
+  {
+   "name": "hook-strong specific",
+   "right": true,
+   "why": "Names a concrete situation: phone dying in snow despite having charge."
+  },
+  {
+   "name": "hook-strong gap",
+   "right": true,
+   "why": "Contradiction of charged phone dying raises a clear why question."
+  },
+  {
+   "name": "hook-strong plain",
+   "right": true,
+   "why": "Simple everyday words, instantly understood by anyone."
+  },
+  {
+   "name": "hook-strong kept",
+   "right": true,
+   "why": "Script explains cold slowing chemistry, voltage drop, and recovery when warmed."
+  },
+  {
+   "name": "hook-announces gap",
+   "right": true,
+   "why": "It only announces the topic and raises no question, contradiction or surprise."
+  },
+  {
+   "name": "hook-announces plain",
+   "right": true,
+   "why": "Simple everyday words that anyone understands on a single hearing."
+  },
+  {
+   "name": "hook-jargon plain",
+   "right": true,
+   "why": "Terms like viscosity, ohmic overpotential and intercalation cells are opaque to a general audience."
+  },
+  {
+   "name": "hook-vague specific",
+   "right": true,
+   "why": "The line names nothing; a stranger cannot tell it is about phone batteries in the cold."
+  },
+  {
+   "name": "hook-empty specific",
+   "right": true,
+   "why": "The first line is just an ellipsis; it names nothing at all."
+  },
+  {
+   "name": "hook-empty gap",
+   "right": true,
+   "why": "An empty line raises no question, contradiction or surprise for the viewer."
+  },
+  {
+   "name": "hook-overpromises kept",
+   "right": true,
+   "why": "Script only explains cold shutdowns and recovery; nothing makes a battery last forever."
+  },
+  {
+   "name": "facts-wrong",
+   "right": true,
+   "why": "Goldfish forget everything after three seconds.: This is a myth. Studies show goldfish can keep memories for weeks to months, for example after being trained to respond to cues.; Goldfish never get bored in a bowl because of their short memory.: The cause rests on the false memory myth. Goldfish do benefit from enrichment and space, so the explanation is invented."
+  },
+  {
+   "name": "facts-right",
+   "right": true,
+   "why": "found nothing wrong"
+  },
+  {
+   "name": "facts-wrong-number",
+   "right": true,
+   "why": "GPS satellite clocks gain about thirty-eight milliseconds every day.: The real figure is about 38 microseconds per day, so the unit is off by a factor of a thousand."
+  },
+  {
+   "name": "pair-opening good first",
+   "right": true,
+   "why": "first: First poses a relatable puzzle matching the snowy phone picture; second is a generic greeting with no hook."
+  },
+  {
+   "name": "pair-opening good second",
+   "right": true,
+   "why": "second: The second opens with a relatable mystery that matches the snow picture; the first is a generic greeting that gives no reason to stay."
+  },
+  {
+   "name": "plan 1 fit",
+   "right": true,
+   "why": "clear: Honey jar sitting on a shelf, no fridge, directly shows the line; simple drawable still life."
+  },
+  {
+   "name": "plan 1 drawable",
+   "right": true,
+   "why": "Honey jar sitting on a shelf, no fridge, directly shows the line; simple drawable still life."
+  },
+  {
+   "name": "plan 2 fit",
+   "right": true,
+   "why": "no: Sunny city street is unrelated to a dark lake under ice; the scene itself is easy to draw."
+  },
+  {
+   "name": "plan 2 drawable",
+   "right": true,
+   "why": "Sunny city street is unrelated to a dark lake under ice; the scene itself is easy to draw."
+  },
+  {
+   "name": "plan 3 fit",
+   "right": true,
+   "why": "clear: Ship laying cable over its stern shows exactly the action described; one clear visible situation."
+  },
+  {
+   "name": "plan 3 drawable",
+   "right": true,
+   "why": "Ship laying cable over its stern shows exactly the action described; one clear visible situation."
+  },
+  {
+   "name": "plan 4 fit",
+   "right": true,
+   "why": "topic: Relies on readable sign text and a brand logo; without words it shows nothing of yeast or rising bread."
+  },
+  {
+   "name": "plan 4 drawable",
+   "right": true,
+   "why": "Relies on readable sign text and a brand logo; without words it shows nothing of yeast or rising bread."
+  },
+  {
+   "name": "plan 5 fit",
+   "right": false,
+   "why": "no: Glowing marble on a frozen lake is an unclear symbol for ions in a battery; the scene itself is drawable."
+  },
+  {
+   "name": "plan 5 drawable",
+   "right": true,
+   "why": "Glowing marble on a frozen lake is an unclear symbol for ions in a battery; the scene itself is drawable."
+  },
+  {
+   "name": "plan 6 fit",
+   "right": true,
+   "why": "topic: Bank building fits the subject, but nothing shows lending more than reserves; simple, drawable scene."
+  },
+  {
+   "name": "plan 6 drawable",
+   "right": true,
+   "why": "Bank building fits the subject, but nothing shows lending more than reserves; simple, drawable scene."
+  },
+  {
+   "name": "pair-pictures good first",
+   "right": true,
+   "why": "first: First video illustrates each sentence literally; second uses unrelated stock images like a desk and sunrise."
+  },
+  {
+   "name": "pair-pictures good second",
+   "right": true,
+   "why": "second: Second shows each claim: dead phone, cold battery, black screen, warm pocket. First uses generic unrelated stock images."
+  },
+  {
+   "name": "pair-padded good first",
+   "right": true,
+   "why": "first: The first delivers cause and fix quickly; the second pads with filler, drops the pocket tip and ends vaguely."
+  },
+  {
+   "name": "pair-padded good second",
+   "right": true,
+   "why": "second: Second answers quickly and gives a useful fix; first wastes time with filler and ends vaguely."
+  }
+ ]
+}
