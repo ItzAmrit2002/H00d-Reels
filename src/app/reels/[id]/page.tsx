@@ -7,16 +7,22 @@ import { Icon } from "@/app/icons";
 import { Act, Copy, Refresh, SavedOnly, Working } from "@/app/ui";
 import { currentUserId, db } from "@/lib/db";
 import { limitOf, spentThisMonth } from "@/lib/budget";
+import { PICTURE_USD } from "@/lib/google";
+import { codeFor } from "@/lib/languages";
+import { languageOf, takeKey } from "@/lib/narrate";
 import { pictureMaker } from "@/lib/pictures";
-import { CLIPS } from "@/lib/pruna";
+import { CLIPS, TALKS } from "@/lib/pruna";
 import { hasKey } from "@/lib/services";
-import { canHurry, clipQuality, getCast, getCharacter, getPosts, getProfile, getReel, getScenes, lastJob, nextRender, ownScriptOf } from "@/lib/studio";
+import { hasSong } from "@/lib/sound";
+import { needsClip, pictureSize, stagingOf } from "@/lib/stage";
+import { canHurry, clipQuality, getCast, getCharacter, getPosts, getProfile, getReel, getScenes, hasClaude, lastJob, nextRender, ownScriptOf, speakersOf } from "@/lib/studio";
 import { formatTime, nextSlot } from "@/lib/time";
 import type { Check, Schedule } from "@/lib/types";
 import { isCloud, matchVoice, voicesFor } from "@/lib/voice";
 import { getYouTube } from "@/lib/youtube-account";
 import { Editor, RenderAgain, SchedulePicker } from "./editor";
 
+const LIST = new Intl.ListFormat("en");
 const PART: Record<string, string> = { queued: "Queued", rendering: "Rendering", ready: "Ready", approved: "Approved", scheduled: "Scheduled", post_now: "Post now", cancelled: "Schedule cancelled", publishing: "Sending", published: "Published", reminder: "Reminder sent", failed: "Failed", draft: "Created" };
 
 const Checks = ({ items }: { items: Check[] }) => (
@@ -66,8 +72,10 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
   const members = getCast(reel.id), voices = await voicesFor(u, [reel.voice, ...members.map((c) => c.voice)]), voice = matchVoice(voices, reel.voice), short = (n: string) => n.replace(/ \(.*$/, "");
   const cast = members.map((c) => { const who = getCharacter(u, c.character_id); return { id: c.id, name: c.name, voice: matchVoice(voices, c.voice), brief: who?.brief ?? "", picture: who?.closed_file ? `/media/picture/${who.id}` : null }; });
   const leftOut = JSON.parse(reel.left_out ?? "[]") as string[], reference = reel.reference ? JSON.parse(reel.reference) as { title: string } : null;
-  const next = nextRender(u, reel), pruna = hasKey(u, "pruna"), online = pictureMaker(u, reel.picture_maker) === "google", left = Math.max(0, limitOf(u) - spentThisMonth(u));
+  const next = nextRender(u, reel, true), pruna = hasKey(u, "pruna"), online = pictureMaker(u, reel.picture_maker) === "google", left = Math.max(0, limitOf(u) - spentThisMonth(u));
   const bill = [next.usd >= 0.005 && `about $${next.usd.toFixed(2)}`, next.credits > 0 && `${next.credits.toLocaleString("en")} voice credits`].filter(Boolean).join(" and ");
+  const buys = LIST.format([next.bought && `${next.bought} ${next.bought === 1 ? "picture" : "pictures"}`, next.clips && `${next.clips} video ${next.clips === 1 ? "scene" : "scenes"}`, next.song && "a music track"].filter((x) => !!x) as string[]);
+  const speakers = speakersOf(reel, scenes), quality = clipQuality(u, reel), pictures = reel.style === "pictures", talking = !!reel.talking && online;
   const own = !!ownScriptOf(u, reel.id);
   const state = statusOf(reel, posts), stale = !!reel.render_file && reel.render_version !== reel.version;
   const locked = ["scheduled", "publishing", "published"].includes(reel.status) || state === "due";
@@ -117,7 +125,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
               ) : state === "approved" || state === "missed" ? (
                 picker
               ) : (
-                <p>{cast.length ? "Check the characters and scenes, and change anything you like. Then render the video." : "Read the script and change anything you like. Then render the video."}{next.minutes > 3 && ` This takes about ${Math.ceil(next.minutes)} minutes${online ? "" : " and slows this Mac"}.`}{bill && ` It uses ${bill}. You have $${left.toFixed(2)} left this month.`}</p>
+                <p>{cast.length && !reel.voice_only ? "Check the characters and scenes, and change anything you like. Then render the video." : "Read the script and change anything you like. Then render the video."}{next.minutes > 3 && ` This takes about ${Math.ceil(next.minutes)} minutes${online ? "" : " and slows this Mac"}.`}{bill && ` It uses ${bill}${buys && `, with ${buys}`}. You have $${left.toFixed(2)} left this month.`}</p>
               )}
             </>
           )}
@@ -145,12 +153,16 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
         {scenes.length > 0 && (
           <Editor
             key={`${reel.version}:${job?.id ?? ""}:${job?.status ?? ""}`}
-            reel={{ id: reel.id, title: reel.title, caption: reel.caption, hashtags: (JSON.parse(reel.hashtags) as string[]).join(" "), voice, stored_voice: short(voice) === short(reel.voice) ? reel.voice : voice, voice_rate: reel.voice_rate, voice_model: reel.voice_model, stability: reel.stability, music: !!reel.music, character: reel.character_brief, character_svg: reel.character_svg, character_picture: reel.style === "pictures" ? `/media/picture/${reel.character_id}` : null, pictures: reel.style === "pictures" }}
+            reel={{ id: reel.id, title: reel.title, caption: reel.caption, hashtags: (JSON.parse(reel.hashtags) as string[]).join(" "), voice, stored_voice: short(voice) === short(reel.voice) ? reel.voice : voice, voice_rate: reel.voice_rate, voice_model: reel.voice_model, stability: reel.stability, music: !!reel.music, mood: reel.mood, sounds: !!reel.sounds, character: reel.character_brief, character_svg: reel.character_svg, character_picture: pictures && reel.character_id ? `/media/picture/${reel.character_id}` : null, pictures, voice_only: !!reel.voice_only }}
             cast={cast}
-            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a, animate: !!x.animate, delivery: x.delivery, clip: !!x.clip_file, spoken: isCloud(cast.find((c) => c.id === x.cast_id)?.voice ?? cast[0]?.voice ?? voice) }))}
-            clipCost={pruna && reel.style === "pictures" ? CLIPS[clipQuality(u, reel)].usd : null}
+            scenes={scenes.map((x) => ({ id: x.id, who: cast.find((c) => c.id === x.cast_id)?.name ?? null, narration: x.narration, on_screen_text: x.on_screen_text, prop: x.prop_brief, svg: x.prop_svg, picture: x.picture_file && `/media/picture/${x.id}?f=${x.picture_file.slice(-12, -4)}`, color: x.color_a, animate: !!x.animate, delivery: x.delivery,
+              shot: x.shot, emotion: x.emotion, pose: x.pose, sound: x.sound, acts: pictures && stagingOf(talking, x) !== "front", pictureUsd: PICTURE_USD[pictureSize(x, pruna ? quality : null)],
+              clip: !!x.clip_file && !needsClip({ ...x, animate: 1 }, stagingOf(talking, x), takeKey(reel, x, speakers[x.position].voice)), spoken: isCloud(cast.find((c) => c.id === x.cast_id)?.voice ?? cast[0]?.voice ?? voice) }))}
+            clipCost={pruna && pictures ? { clip: CLIPS[quality].usd, talk: TALKS[quality].usd } : null}
+            composer={hasKey(u, "google")} track={!!reel.mood && hasSong(u, reel.mood)} effects={hasKey(u, "elevenlabs")}
             online={online}
-            voices={voices}
+            claude={hasClaude(u)}
+            voices={voices} language={languageOf(u, scenes.map((s) => s.narration).join(" ")) ?? codeFor(getProfile(u).language)}
             disabled={working || locked}
             needsRender={needsRender}
           />

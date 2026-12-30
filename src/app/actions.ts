@@ -2,10 +2,13 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { revalidatePath } from "next/cache";
 import { rm } from "node:fs/promises";
-import { FIXES, improveScript, MODEL } from "@/lib/claude";
+import { clientFor, FIXES, improveScript, modelFor } from "@/lib/claude";
+import { CLAUDE_MODELS, claudeName } from "@/lib/models";
 import { spend } from "@/lib/budget";
 import { MAX_SCRIPT } from "@/lib/script";
 import { cloudId, cloudVoices, isCloud, voicesFor } from "@/lib/voice";
+import { codeFor, speaks } from "@/lib/languages";
+import { languageOf } from "@/lib/narrate";
 import { creditsLeft, readAccount, refreshVoices, speak, VOICE_MODELS } from "@/lib/elevenlabs";
 import { ShownError } from "@/lib/errors";
 import { checkGoogleKey } from "@/lib/google";
@@ -52,7 +55,7 @@ export const hearLine = async (line: { voice: string; text: string; delivery: De
   if (!words) throw new studio.UserError("There's no line to read yet.");
   const left = creditsLeft(await refreshVoices(u));
   if (left !== null && text.length > left) throw new studio.UserError("Your ElevenLabs credits are used up for this month.");
-  const { mp3 } = await speak(getKey(u, "elevenlabs"), cloudId(line.voice), text, 1000, { model: line.model, stability: Math.min(1, Math.max(0, Number(line.stability) || 0)) });
+  const { mp3 } = await speak(getKey(u, "elevenlabs"), cloudId(line.voice), text, 1000, { model: line.model, stability: Math.min(1, Math.max(0, Number(line.stability) || 0)), language: languageOf(u, words) });
   spend(u, "voice sample", line.model, 0, text.length);
   return { audio: `data:audio/mpeg;base64,${mp3.toString("base64")}` };
 });
@@ -63,7 +66,7 @@ export const deleteReference = async (id: string) => attempt((u) => studio.delet
 export const addYoutube = async (link: string, notes: string) => attempt((u) => {
   const id = youtubeId(link.trim());
   if (!id) throw new studio.UserError("Paste a link to one YouTube video or Short.");
-  studio.addReference(u, { title: "YouTube video", youtube_id: id, notes });
+  studio.addReference(u, id, notes);
 });
 export const dismissIdea = async (id: string) => attempt((u) => studio.dismissConcept(u, id));
 export const makeReel = async (id: string) => attempt((u) => ({ go: `/reels/${studio.requestScript(u, id)}` }));
@@ -85,6 +88,9 @@ export const cancelSchedule = async (id: string) => attempt((u) => studio.cancel
 export const markPosted = async (id: string) => attempt((u) => studio.markPosted(u, id));
 export const deleteReel = async (id: string) => attempt((u) => { studio.deleteReel(u, id); return { go: "/" }; });
 
+export const newTrack = async (id: string) => attempt((u) => studio.newTrack(u, id));
+/** "voice" is pictures and video without any character. */
+export const chooseIdeaStyle = async (style: "pictures" | "drawn" | "voice") => attempt((u) => { db.prepare("UPDATE profiles SET idea_style = ?, voice_only = ? WHERE user_id = ?").run(style === "drawn" ? "drawn" : "pictures", style === "voice" ? 1 : 0, u); });
 export const chooseCharacter = async (id: string | null) => attempt((u) => studio.chooseCharacter(u, id));
 
 export async function makeCharacter(_: Result, form: FormData): Promise<Result> {
@@ -100,9 +106,9 @@ export async function saveProfile(_: Result, form: FormData): Promise<Result> {
     if (!voices.some((v) => v.name === text("voice"))) throw new studio.UserError("Pick a voice from the list.");
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(text("post_time"))) throw new studio.UserError("Pick a posting time.");
     try { new Intl.DateTimeFormat("en", { timeZone: text("timezone") }); } catch { throw new studio.UserError("Pick a timezone from the list."); }
-    db.prepare(`UPDATE profiles SET niche = ?, audience = ?, language = ?, tone = ?, humor = ?, visual_style = ?, exclusions = ?, length_seconds = ?, voice = ?, voice_rate = ?, music = ?, post_time = ? WHERE user_id = ?`)
+    db.prepare(`UPDATE profiles SET niche = ?, audience = ?, language = ?, tone = ?, humor = ?, visual_style = ?, exclusions = ?, length_seconds = ?, voice = ?, voice_rate = ?, music = ?, sounds = ?, post_time = ? WHERE user_id = ?`)
       .run(text("niche"), text("audience"), text("language", 60) || "English", text("tone"), text("humor", 60), text("visual_style"), text("exclusions", 2000),
-        number("length_seconds", 10, 90), text("voice"), number("voice_rate", 120, 320), form.get("music") ? 1 : 0, text("post_time"), u);
+        number("length_seconds", 10, 90), text("voice"), number("voice_rate", 120, 320), form.get("music") ? 1 : 0, form.get("sounds") ? 1 : 0, text("post_time"), u);
     db.prepare("UPDATE users SET timezone = ? WHERE id = ?").run(text("timezone"), u);
     return { ok: "Saved" };
   });
@@ -110,18 +116,21 @@ export async function saveProfile(_: Result, form: FormData): Promise<Result> {
 
 export async function saveClaude(_: Result, form: FormData): Promise<Result> {
   return attempt(async (u) => {
-    const key = String(form.get("key") ?? "").trim();
-    if (key) {
+    const key = keyFrom(form), before = modelFor(u), model = String(form.get("model") ?? before);
+    if (model !== before && !CLAUDE_MODELS.some((m) => m.id === model)) throw new studio.UserError("Pick a model from the list.");
+    if (key || model !== before && studio.hasClaude(u)) {
       try {
-        await new Anthropic({ apiKey: key, maxRetries: 1, timeout: 15_000 }).models.retrieve(MODEL);
+        await clientFor(u, key).models.retrieve(model);
       } catch (e) {
-        if (e instanceof Anthropic.AuthenticationError) throw new studio.UserError("Claude rejected this key. Copy it again from the Claude Console.");
+        if (e instanceof Anthropic.AuthenticationError) throw new studio.UserError(`Claude rejected ${key ? "this" : "your saved"} key. Copy it again from the Claude Console.`);
+        if (e instanceof Anthropic.NotFoundError || e instanceof Anthropic.PermissionDeniedError) throw new studio.UserError(`This key can't use ${claudeName(model)}. Pick another model.`);
         if (e instanceof Anthropic.APIConnectionError) throw new studio.UserError("Couldn't reach Claude to check the key. Try again.");
         throw new studio.UserError(`Claude couldn't confirm this key: ${(e as Error).message}`);
       }
-      db.prepare("UPDATE users SET claude_key_enc = ? WHERE id = ?").run(encrypt(key), u);
     }
-    return { ok: key ? "Key checked and saved" : "Saved" };
+    if (key) db.prepare("UPDATE users SET claude_key_enc = ? WHERE id = ?").run(encrypt(key), u);
+    if (model !== before) db.prepare("UPDATE profiles SET claude_model = ? WHERE user_id = ?").run(model, u);
+    return { ok: key ? "Key checked and saved" : model !== before ? `Saved. ${claudeName(model)} writes from now on.` : "Saved" };
   });
 }
 
@@ -147,8 +156,8 @@ export async function saveElevenLabs(_: Result, form: FormData): Promise<Result>
     if (!key) return hasKey(u, "elevenlabs") ? { ok: "Saved" } : { error: "Paste your ElevenLabs key first." };
     const account = await readAccount(key), mine = studio.getProfile(u).voice;
     if (!account.voices.length) throw new studio.UserError("This ElevenLabs account has no voices yet. Add one there first.");
-    // A calm English narrator is a sensible start. It can be changed under Your Reels.
-    const start = account.voices.find((v) => v.locale.startsWith("en") && /narrat|educat/i.test(v.use)) ?? account.voices.find((v) => v.locale.startsWith("en")) ?? account.voices[0];
+    // A calm narrator in the account's language is a sensible start. It can be changed under Your Reels.
+    const language = codeFor(studio.getProfile(u).language) ?? "en", able = account.voices.filter((v) => speaks(v, language)), start = able.find((v) => /narrat|educat/i.test(v.use)) ?? able[0] ?? account.voices[0];
     await speak(key, start.id, "Ready.", 1); // proves that this plan and key may speak
     saveKey(u, "elevenlabs", key, account);
     if (isCloud(mine) && cloudVoices(u).some((v) => v.name === mine)) return { ok: "Key checked and saved" };
@@ -172,7 +181,7 @@ export async function savePruna(_: Result, form: FormData): Promise<Result> {
     const key = keyFrom(form), clips = Math.min(12, Math.max(0, Math.round(Number(form.get("clips")) || 0))), quality = String(form.get("quality"));
     if (!Object.hasOwn(CLIPS, quality)) throw new studio.UserError("Pick a quality from the list.");
     if (key) { await checkPrunaKey(key); saveKey(u, "pruna", key); } else if (!hasKey(u, "pruna")) return { error: "Paste your Pruna key first." };
-    db.prepare("UPDATE profiles SET clips = ?, clip_quality = ? WHERE user_id = ?").run(clips, quality, u);
+    db.prepare("UPDATE profiles SET clips = ?, clip_quality = ?, talking = ? WHERE user_id = ?").run(clips, quality, form.get("talking") === "no" ? 0 : 1, u);
     return { ok: key ? "Key checked and saved" : "Saved" };
   });
 }

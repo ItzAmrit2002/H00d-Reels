@@ -197,7 +197,7 @@ legend { float: left; width: 100%; padding: 0; font-weight: 600; font-size: 1.06
 .notes { display: grid; gap: .6rem; padding-bottom: .5rem; font-size: .875rem; }
 .notes dt { font-weight: 600; }
 .notes dd { margin: 0; color: var(--soft); }
-input[type=file] { padding: .55rem .8rem; }
+.notes dd + dd { margin-top: .35rem; }
 .undrawn b { padding: .3rem .5rem; border-radius: .5rem; background: #fff; color: var(--ink); font-weight: 600; }
 .again { display: grid; gap: .8rem; width: 100%; padding: 1rem; border-radius: 1rem; background: var(--page); transform-origin: 3rem 0; transition: opacity 200ms, transform var(--settle) var(--spring); }
 .again input { background: #fff; }
@@ -220,6 +220,14 @@ input[type=file] { padding: .55rem .8rem; }
 .bit:hover:not(:disabled) { background: var(--fill); }
 .offer { display: grid; gap: .8rem; padding: 1rem; border-radius: .9rem; background: #fff; }
 .offer .words { max-height: 20rem; overflow: auto; white-space: pre-wrap; }
+
+.usage td:last-child, .usage thead th:last-child { padding-right: 0; text-align: right; }
+.usage td { font-variant-numeric: tabular-nums; }
+.usage thead th { border-top: 0; color: var(--soft); font-weight: 400; }
+.usage small { display: block; font-weight: 400; color: var(--soft); }
+.usage tbody th { font-weight: 400; }
+.usage [data-chosen] :is(th, td) { font-weight: 600; }
+.usage [data-off] :is(th, td) { color: var(--soft); }
 
 /* Toolbar: only up while there is something to save or render, and it leaves the way it came */
 .bar { position: sticky; bottom: 1rem; z-index: 5; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; width: 100%; padding: .6rem .6rem .6rem 1.25rem; border-radius: 1.75rem; background: var(--bar); backdrop-filter: var(--bar-blur); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .6), 0 0 0 1px #14151c14, 0 12px 40px #14151c33; font-size: .9375rem; font-weight: 550; transition: opacity 200ms, transform var(--settle) var(--spring), backdrop-filter 250ms, visibility 0s; }

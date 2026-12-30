@@ -1,32 +1,19 @@
 "use client";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useState } from "react";
-import { addYoutube, type Result } from "../actions";
+import { addYoutube } from "../actions";
 import { useAction } from "../ui";
 
-export function ReferenceForm({ ready }: { ready: boolean }) {
-  const router = useRouter(), { busy, error, run } = useAction();
-  const [from, setFrom] = useState<"file" | "youtube">("file"), [round, setRound] = useState(0);
-  const submit = (f: FormData) => run(async (): Promise<Result> => {
-    const notes = String(f.get("notes") ?? "");
-    if (from === "youtube") return addYoutube(String(f.get("link") ?? ""), notes);
-    const file = f.get("file") as File;
-    if (file.size > 300e6) return { error: "Use a video under 300 MB." };
-    const r = await fetch("/api/references", { method: "POST", body: file, headers: { "x-title": encodeURIComponent(file.name), "x-notes": encodeURIComponent(notes.slice(0, 500)) } }).catch(() => null);
-    if (!r?.ok) return { error: "The upload didn't finish. Try again." };
-    const answer = await r.json() as Result;
-    if (!answer.error) router.refresh();
-    return answer;
-  }, () => setRound((n) => n + 1));
+export function ReferenceForm({ ready, minutes, usd, most }: { /** There is a Google key. */ ready: boolean; minutes: number; usd: number; most: number }) {
+  const { busy, error, run } = useAction(), [round, setRound] = useState(0);
   return (
-    <form key={round} className="card" onSubmit={(e) => { e.preventDefault(); submit(new FormData(e.currentTarget)); }}>
-      <label>Add a reference<select value={from} disabled={busy} onChange={(e) => setFrom(e.target.value as typeof from)}><option value="file">Video file from this Mac</option><option value="youtube">YouTube link</option></select></label>
-      {from === "file"
-        ? <label>Video, up to 10 minutes<input key="file" name="file" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv" required disabled={busy} /></label>
-        : <label>Link<input key="link" name="link" required disabled={busy} placeholder="https://www.youtube.com/shorts/…" /></label>}
-      <p className="quiet">{from === "file" ? "Twelve still pictures from it go to Claude. The video is deleted from this app afterwards." : "YouTube doesn't let apps download videos, so Claude sees only the title and cover. Say below what you like about it."}</p>
-      <label>What do you like about it?<textarea name="notes" rows={2} maxLength={500} required={from === "youtube"} disabled={busy} placeholder="Fast cuts, big close-ups, calm narrator" /></label>
-      <div className="row"><button disabled={busy || !ready} aria-busy={busy}>{busy ? "Adding…" : "Add reference"}</button>{error && <span className="error" role="alert">{error}</span>}</div>
+    <form key={round} className="card" onSubmit={(e) => { e.preventDefault(); const f = new FormData(e.currentTarget); run(() => addYoutube(String(f.get("link") ?? ""), String(f.get("notes") ?? "")), () => setRound((n) => n + 1)); }}>
+      <label>YouTube link<input name="link" required disabled={busy || !ready} placeholder="https://www.youtube.com/shorts/…" /></label>
+      <label>What do you like about it? Optional<textarea name="notes" rows={2} maxLength={500} disabled={busy || !ready} placeholder="The grumpy characters, the tiny kitchen, the fast cuts" /></label>
+      <p className="quiet">{ready
+        ? `Google watches the video with its sound. A one-minute video costs about $${usd.toFixed(2)}, and none costs more than $${most.toFixed(2)}. Only the first ${minutes} minutes are watched. The video has to be public.`
+        : <>Google watches the video for you, so this needs a Google key. <Link href="/settings#google">Add it in Settings</Link>.</>}</p>
+      <div className="row"><button disabled={busy || !ready} aria-busy={busy}>{busy ? "Adding…" : "Watch this video"}</button>{error && <span className="error" role="alert">{error}</span>}</div>
     </form>
   );
 }

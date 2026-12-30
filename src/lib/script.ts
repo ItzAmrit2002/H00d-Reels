@@ -1,11 +1,12 @@
 // Reads a script the user wrote: what is spoken, by whom, and what only guides the scenes. Nothing here changes a word.
 // It runs in the browser for the preview and again on the server, so both always agree.
-import { DELIVERIES, type Delivery, type OwnScript } from "./types";
+import { FEELINGS, LEADS, MUSICS, NARRATORS, PAUSES, SECTIONS, SOUNDS, VISUALS, WRITINGS } from "./languages";
+import { DELIVERIES, type Delivery, type OwnScript, type Pace } from "./types";
 
 export const MAX_SCRIPT = 3500, MAX_CAST = 3, NARRATOR = "Narrator";
 
 /** What applies unless the user picks something else. The rest comes from Settings. */
-export const USUAL = { aloud: {}, cast: [], reference: "", look: "", wishes: "", pace: "normal", labels: true, acting: "cues", voice_model: "eleven_v4", stability: 0.5, render: false } as const satisfies Partial<OwnScript>;
+export const USUAL = { aloud: {}, cast: [], reference: "", look: "", wishes: "", pace: "normal", labels: true, acting: "cues", voice_model: "eleven_v4", stability: 0.5, talking: true, voice_only: false, sounds: true, render: false } as const satisfies Partial<OwnScript>;
 
 export type Kind = "spoken" | "speaker" | "note" | "heading";
 export interface Piece {
@@ -25,6 +26,7 @@ const CUES: [RegExp, Delivery][] = [
   [/excite|enthusias|energetic|cheerful|happ(y|ily)|thrilled/i, "excited"], [/curious|wonder|confus|puzzled|intrigued/i, "curious"],
   [/sarcas|ironic|deadpan|dryly/i, "sarcastic"], [/laugh|chuckl|giggl/i, "laughs"], [/sigh|tired|weary|exhausted/i, "sighs"],
   [/\bcry|sobb|\bsad|tearful/i, "crying"], [/mischie|slyly|smirk|scheming/i, "mischievously"],
+  ...FEELINGS,
 ];
 const count = (s: string) => s.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 export function cueOf(note: string): Delivery | null {
@@ -37,23 +39,29 @@ const NUMBER = "(\\d+|[ivx]+|one|two|three|four|five|six|seven|eight|nine|ten)";
 const SLUG = /^(INT|EXT|INT\.?\/EXT|I\/E)[.\s].+/, CUT = /^((SMASH |MATCH |JUMP )?CUT TO|FADE (IN|OUT|TO)|DISSOLVE TO)\b[^.!?]*[:.]?$/;
 const SCENE = new RegExp(`^(scene|shot)\\s+${NUMBER}\\b\\s*(?:[:：.–—-]\\s*(.*))?$`, "i");
 const PART = new RegExp(`^(part|act|section|beat|segment)\\s+${NUMBER}\\s*(?:[:：–—-]\\s*(.*))?$`, "i");
-const SECTION = /^(hook|intro|introduction|opening|body|main points?|problem|solution|outro|ending|conclusion|cta|call to action|punchline|payoff)\s*\d*\s*(\([^)]*\))?\s*[:：]?$/i;
+const SECTION = /^(hook|intro|introduction|opening|body|main points?|problem|solution|outro|ending|conclusion|cta|call to action|punchline|payoff)\s*\d*\s*(\([^)]*\))?\s*[:：]?$/i,
+  /** The same in the languages of India, and "दृश्य 2" with nothing after it. */
+  INDIAN_SECTION = new RegExp(`^(?:(?:${SECTIONS})\\s*\\p{Nd}*|(?:${VISUALS})\\s*\\p{Nd}+)\\s*[:：]?$`, "u"), INDIAN_SECTION_THEN = new RegExp(`^((?:${SECTIONS})\\s*\\p{Nd}*\\s*[:：])\\s*(.+)$`, "u");
 const SECTION_THEN = /^((?:hook|intro|introduction|opening|body|outro|conclusion|cta|call to action)\s*\d*\s*(?:\([^)]*\))?\s*[:：])\s*(.+)$/i;
 const SHOWN = /^(title|visuals?|video|b-?roll|on[- ]?screen(?: text)?|text(?: overlay)?|overlay|caption|sfx|sound(?: effects?)?|fx|music|camera|graphics?|image|setting|location)\s*(\([^)]*\))?\s*[:：]/i;
-const NARRATES = /^(v\.?\s?\/?o\.?|voice[- ]?over|narrator|narration|audio|spoken|dialogue)$/i;
+const INDIAN_SHOWN = new RegExp(`^(?:${VISUALS}|${WRITINGS}|${SOUNDS}|${MUSICS})\\s*\\p{Nd}*\\s*(?:\\([^)]*\\))?\\s*[:：]`, "u");
+const NARRATES = new RegExp(`^(v\\.?\\s?\\/?o\\.?|voice[- ]?over|narrator|narration|audio|spoken|dialogue|${NARRATORS})$`, "iu");
 const TIME = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?`;
 const TIMED = new RegExp(`^(?:${TIME}\\s*(?:-|–|—|to)\\s*${TIME}(?=\\s|:|$):?|[[(]?\\s*${TIME}(?:\\s*(?:-|–|—|to)\\s*${TIME})?\\s*(?:[\\])]\\s*[:–—-]?|[:–—-](?=\\s)|$))\\s*`, "i");
 const SECONDS = /^[[(]\s*\d+\s*(?:-|–|to)\s*\d+\s*s(?:ec(?:onds)?)?\s*[\])]\s*[:–—-]?\s*/i;
-const DIRECTION = /^(pause|beat|long pause|short pause|silence|off[- ]?screen|o\.?s\.?|v\.?o\.?|cont'?d|continued|to camera|aside|music|sfx|cut to|zoom|close[- ]?up)\b/i;
+const DIRECTION = new RegExp(`^(?:(?:pause|beat|long pause|short pause|silence|off[- ]?screen|o\\.?s\\.?|v\\.?o\\.?|cont'?d|continued|to camera|aside|music|sfx|cut to|zoom|close[- ]?up)\\b|(?:${PAUSES}|${MUSICS}|${SOUNDS})(?![\\p{L}\\p{M}]))`, "iu");
 /** Openers that end in a colon but are part of the sentence. */
 const LEAD_IN = /^(remember|note|notice|fact|fun fact|tip|pro tip|question|answer|result|the result|warning|spoiler|spoiler alert|example|for example|bonus|reason|step|number|rule|lesson|meaning|translation|pov|plot twist|bottom line|but|and|so|because|now|today|this|that|imagine|think|listen|look|wait|first|second|third|finally|also|ps|p\.s\.|update|breaking|myth|truth|reality|problem|solution|conclusion|summary|verdict|secret|the truth|the problem|the answer|the catch|the secret)(\s+(\d+|one|two|three|four|five))?$/i;
 
-const same = (a: string) => a.trim().toLowerCase();
+const INDIAN_LEAD_IN = new RegExp(`^(?:${LEADS})(?:\\s+\\p{Nd}+)?$`, "iu");
+
+const same = (a: string) => a.replace(/[\u200c\u200d]/g, "").trim().toLowerCase();
 const wrapped = (s: string) => {
   const inner = /^["“”«](.*)["“”»]$/u.exec(s.trim())?.[1];
   return inner && !/["“”«»]/u.test(inner) ? inner : s;
 };
-const tidy = (raw: string) => raw.replace(/[\u200b-\u200d\ufeff]/g, "").replace(/\*\*|__/g, "").replace(/^\s*>\s?/, "").trim();
+/** Invisible joiners shape letters such as क्‍ष, so they stay where they do. */
+const tidy = (raw: string) => raw.normalize("NFC").replace(/[\u200b\ufeff]|(?<![\u0600-\u06ff\u0900-\u0dff])[\u200c\u200d]/g, "").replace(/\*\*|__/g, "").replace(/^\s*>\s?/, "").trim();
 
 interface Label { name: string; label: string; rest: string; sure: boolean }
 /** "Robot: …", "Robot (excited): …" or "ROBOT - …". `sure` is false when it might just as well be part of a sentence. */
@@ -61,7 +69,7 @@ function labelOf(line: string): Label | null {
   const m = /^([^\s:：()[\]"“][^:：!?()[\]"“]{0,40}?)\s*((?:\([^)]*\)|\[[^\]]*\])?)\s*(?::(?=\s|$)|：)/u.exec(line) ?? /^(\p{Lu}[\p{Lu}\p{N} .'’]{1,24})(\s*)\s[–—-]\s(?=\S)/u.exec(line);
   if (!m) return null;
   const name = m[1].trim(), words = name.split(/\s+/);
-  if (words.length > 4 || LEAD_IN.test(name) || /[.,;]$/.test(name) && !/^\p{Lu}\.$/u.test(name)) return null;
+  if (words.length > 4 || LEAD_IN.test(name) || INDIAN_LEAD_IN.test(name) || /[.,;]$/.test(name) && !/^\p{Lu}\.$/u.test(name)) return null;
   const caps = words.every((w) => /^(\p{Lu}|\p{N}|(of|the|and|de|van|von|da|al)$)/u.test(w)) && /\p{Lu}/u.test(name), uncased = words.length <= 2 && words.every((w) => /^\p{Lo}/u.test(w));
   return { name, label: m[0], rest: line.slice(m[0].length), sure: NARRATES.test(name) || (caps || uncased) && !m[0].endsWith("- ") };
 }
@@ -98,7 +106,7 @@ export function readScript(script: string, aloud: Record<string, boolean> = {}):
     if (!/[\p{L}\p{N}]/u.test(text)) return;
     const wish = Object.hasOwn(aloud, text) ? aloud[text] : undefined;
     if (wish !== undefined && wish !== (kind === "spoken")) kind = wish ? "spoken" : "note";
-    if (kind === "note") cue = cueOf(text) ?? cue;
+    if (kind === "note" && !PICTURED.test(text)) cue = cueOf(text) ?? cue;
     if (kind === "spoken" && !named) narrated = true;
     pieces.push({ text, kind, speaker: who, cue: kind === "spoken" ? cue : null, line });
     if (kind === "spoken") cue = null;
@@ -133,9 +141,9 @@ export function readScript(script: string, aloud: Record<string, boolean> = {}):
     const time = TIMED.exec(l)?.[0] ?? SECONDS.exec(l)?.[0];
     if (time && (time.length < l.length || /^[[(\d]/.test(l))) { add(time, "note", i); l = l.slice(time.length); }
     if (!l) return;
-    if (SLUG.test(l) || SECTION.test(l) || /^[[(][^\])]*[\])]$/.test(l) && SECTION.test(l.slice(1, -1))) return add(l, "heading", i);
-    if (CUT.test(l) || SHOWN.test(l)) return add(l, "note", i);
-    const scene = SCENE.exec(l), part = PART.exec(l), section = SECTION_THEN.exec(l);
+    if (SLUG.test(l) || SECTION.test(l) || INDIAN_SECTION.test(l) || /^[[(][^\])]*[\])]$/.test(l) && (SECTION.test(l.slice(1, -1)) || INDIAN_SECTION.test(l.slice(1, -1).trim()))) return add(l, "heading", i);
+    if (CUT.test(l) || SHOWN.test(l) || INDIAN_SHOWN.test(l)) return add(l, "note", i);
+    const scene = SCENE.exec(l), part = PART.exec(l), section = SECTION_THEN.exec(l) ?? INDIAN_SECTION_THEN.exec(l);
     if (scene) {
       // "Scene 2: a dark lab" describes the scene, unless the script has nothing else to say in it.
       const only = scene[3] && (!next(i) || SCENE.test(next(i)));
@@ -165,6 +173,24 @@ const wordsIn = (s: string) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Kat
   ? [...new Intl.Segmenter(undefined, { granularity: "word" }).segment(s)].filter((w) => w.isWordLike).length : count(s));
 /** With pauses, a voice set to 200 words a minute really says about 164. */
 export const secondsFor = (words: number, rate: number) => Math.round((words / (rate * 0.82)) * 60);
+
+/** The scenes without Claude, and the guess at them before it answers: turns of the speakers, cut into even steps. */
+const PICTURED = new RegExp(`^[[(*]*\\s*(visuals?|video|b-?roll|graphics?|image|setting|location|shot|${VISUALS})\\s*\\p{Nd}*\\s*[:：]`, "iu");
+export const PER_SCENE: Record<Pace, [pieces: number, most: number]> = { calm: [3, 8], normal: [1.5, 12], fast: [1, 16] };
+export function guessScenes(pieces: Piece[], pace: Pace): Block[] {
+  const spoken = pieces.flatMap((p, i) => (p.kind === "spoken" ? [i + 1] : [])), names = [...new Set(pieces.filter((p) => p.kind === "spoken").map((p) => p.speaker))];
+  const [per, most] = PER_SCENE[pace], scenes = Math.max(1, Math.min(most, Math.ceil(spoken.length / per)));
+  // Whoever writes picture notes has already set the scenes: one for each line that is spoken.
+  const lines = [...new Set(spoken.map((n) => pieces[n - 1].line))], drawn = pieces.filter((p) => p.kind === "note" && PICTURED.test(p.text)).length > 1 && lines.length <= PER_SCENE.fast[1];
+  const plan = drawn ? lines.map((l) => ({ pieces: spoken.filter((n) => pieces[n - 1].line === l) }))
+    : Array.from({ length: scenes }, (_, s) => ({ pieces: spoken.filter((_, i) => Math.floor((i * scenes) / spoken.length) === s) }));
+  // "Relativity." alone would flash by in a second, so it joins what the same speaker says next.
+  return placePieces(pieces, plan, (who) => names.indexOf(who)).reduce<Block[]>((out, b) => {
+    const last = out.at(-1);
+    if (last?.member === b.member && wordsIn(last.narration) < 3) { last.narration += ` ${b.narration}`; last.cue ??= b.cue; } else out.push(b);
+    return out;
+  }, []);
+}
 
 export interface Block { scene: number; member: number; narration: string; cue: Delivery | null; /** Not the first part of its planned scene. */ extra: boolean }
 /**

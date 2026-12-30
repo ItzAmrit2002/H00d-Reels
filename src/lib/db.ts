@@ -100,6 +100,12 @@ const ADDED = [
   ["characters", "made_by", "TEXT"], ["scenes", "movement", "TEXT"], ["scenes", "animate", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "clip_file", "TEXT"], ["scenes", "clip_job", "TEXT"], ["scenes", "voice_take", "INTEGER NOT NULL DEFAULT 0"],
   ["reels", "look", "TEXT"], ["reels", "voice_model", "TEXT NOT NULL DEFAULT 'eleven_v4'"], ["reels", "stability", "REAL NOT NULL DEFAULT 0.5"],
   ["reels", "picture_maker", "TEXT"], ["reels", "clip_quality", "TEXT"], ["scenes", "delivery", "TEXT"],
+  ["profiles", "talking", "INTEGER NOT NULL DEFAULT 1"], ["profiles", "sounds", "INTEGER NOT NULL DEFAULT 1"],
+  ["reels", "talking", "INTEGER NOT NULL DEFAULT 0"], ["reels", "sounds", "INTEGER NOT NULL DEFAULT 0"], ["reels", "mood", "TEXT"],
+  ["profiles", "voice_only", "INTEGER NOT NULL DEFAULT 0"], ["reels", "voice_only", "INTEGER NOT NULL DEFAULT 0"],
+  ["profiles", "claude_model", "TEXT"], ["profiles", "idea_style", "TEXT NOT NULL DEFAULT 'pictures'"],
+  ["scenes", "shot", "TEXT"], ["scenes", "emotion", "TEXT"], ["scenes", "pose", "TEXT"], ["scenes", "staged", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "picture_ok", "INTEGER"],
+  ["scenes", "face_top", "REAL"], ["scenes", "face_bottom", "REAL"], ["scenes", "clip_voice", "TEXT"], ["scenes", "sound", "TEXT"],
   ["schedules", "title", "TEXT"], ["schedules", "visibility", "TEXT"], ["schedules", "for_kids", "INTEGER"],
 ] as const;
 
