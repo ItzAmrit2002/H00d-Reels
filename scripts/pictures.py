@@ -10,9 +10,33 @@ import cv2
 import numpy as np
 
 
+def read(path, size=None):
+    """The colors, and the transparency if the picture came without a background."""
+    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise ValueError("no character found")
+    if img.dtype != np.uint8:
+        img = (img / 257).astype(np.uint8)
+    if img.ndim == 2:
+        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    alpha = img[..., 3] if img.shape[2] == 4 else None
+    # Some pictures say they are transparent but have a painted background.
+    if alpha is not None and (alpha < 32).mean() < 0.05:
+        alpha = None
+    img = img[..., :3].copy()
+    if alpha is not None:
+        # Whatever color hides under see-through pixels must not count as a difference between the two pictures.
+        img[alpha == 0] = 200
+    if size and (img.shape[1], img.shape[0]) != size:
+        img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+        alpha = None if alpha is None else cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    return img, alpha
+
+
 def cut(closed_path, open_path, closed_out, open_out):
-    closed, opened = cv2.imread(closed_path), cv2.imread(open_path)
+    closed, clear = read(closed_path)
     h, w = closed.shape[:2]
+    opened, clear_open = read(open_path, (w, h))
 
     def solid(img):
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -49,7 +73,17 @@ def cut(closed_path, open_path, closed_out, open_out):
                 mask[hole] = 1
         return mask
 
-    a, b = solid(closed), solid(opened)
+    def drawn(alpha):
+        # Everything that belongs to the character, also a floating hat or drop, but not stray specks.
+        mask = (alpha > 100).astype(np.uint8)
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        if n < 2:
+            raise ValueError("no character found")
+        size = stats[1:, cv2.CC_STAT_AREA]
+        return np.isin(labels, 1 + np.where(size > size.max() * 0.004)[0]).astype(np.uint8)
+
+    ready = clear is not None and clear_open is not None
+    a, b = (drawn(clear), drawn(clear_open)) if ready else (solid(closed), solid(opened))
     share = a.mean()
     if not 0.08 < share < 0.85:
         raise ValueError(f"the character fills {share:.0%} of the picture")
@@ -71,6 +105,11 @@ def cut(closed_path, open_path, closed_out, open_out):
     pad = 12
     y0, y1, x0, x1 = max(0, ys.min() - pad), min(h, ys.max() + pad), max(0, xs.min() - pad), min(w, xs.max() + pad)
     for img, m, out in ((closed, a, closed_out), (opened, b, open_out)):
+        if ready:
+            # The model already made clean edges, so they are kept as they are.
+            near = cv2.dilate(m, np.ones((5, 5), np.uint8))
+            cv2.imwrite(out, np.dstack([img, clear * near])[y0:y1, x0:x1])
+            continue
         inner = cv2.erode(m, np.ones((3, 3), np.uint8))
         alpha = cv2.GaussianBlur(inner * 255.0, (0, 0), 0.9)
         # Edge pixels are mixed with the gray background; borrow color from just inside instead.
@@ -90,6 +129,8 @@ def main():
         import mlx.core as mx
         from mflux.models.flux2.variants import Flux2Klein, Flux2KleinEdit
         kind = Flux2KleinEdit if editing else Flux2Klein
+        # Without a limit, memory for reuse grows until macOS stops the app on a 16 GB Mac.
+        mx.set_cache_limit(1024**3)
         # Drawing from a reference needs the other variant. Only one is kept in memory; loading takes about a second.
         if kind not in loaded:
             loaded.clear()

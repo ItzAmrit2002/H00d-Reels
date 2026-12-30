@@ -1,5 +1,6 @@
 // YouTube Data API v3 and Google sign-in for desktop apps. Paths and fields follow Google's documentation, read 29 December 2026:
 // developers.google.com/youtube/v3/guides/using_resumable_upload_protocol and developers.google.com/identity/protocols/oauth2/native-app
+// YouTube Analytics API v2, read 30 December 2026: developers.google.com/youtube/analytics/channel_reports
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -9,9 +10,12 @@ if (TEST && !/^http:\/\/127\.0\.0\.1:\d+$/.test(TEST)) throw new Error("YT_TEST_
 const SIGN_IN = `${TEST ?? "https://accounts.google.com"}/o/oauth2/v2/auth`;
 const OAUTH = TEST ?? "https://oauth2.googleapis.com";
 const API = TEST ?? "https://www.googleapis.com";
+const ANALYTICS = TEST ?? "https://youtubeanalytics.googleapis.com";
 
 /** Uploading, and reading the channel's name and how an upload is doing. Nothing that can change or delete videos. */
 const SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"];
+/** Reading how long people watch. Posting works without it. */
+const WATCHING = "https://www.googleapis.com/auth/yt-analytics.readonly";
 // Google documents this address without a path, so src/proxy.ts passes its answer on to the callback route.
 const REDIRECT = `http://127.0.0.1:${process.env.PORT ?? "4310"}`;
 
@@ -23,6 +27,11 @@ export class YouTubeError extends Error {
 
 export interface Client { id: string; secret: string }
 export interface Video { title: string; description: string; visibility: "public" | "unlisted" | "private"; publishAt: number | null; forKids: boolean }
+export interface Counts { channel: string; views: number; likes: number | null; comments: number | null; seconds: number }
+export interface Watching { engaged: number; minutes: number; averageSeconds: number; averagePercent: number; shares: number; subscribers: number }
+/** One of 100 equal parts of a video. `watching` is 1 when as many people saw it as started, and more when they went back to it.
+ * `rank` compares it with all YouTube videos of that length: 0 is the worst, 1 the best. */
+export interface Moment { watching: number; rank: number }
 export interface VideoState { upload: string; reason: string; visibility: string }
 
 const KNOWN: Record<string, [FailureKind, string]> = {
@@ -73,7 +82,7 @@ const base64url = (b: Buffer) => b.toString("base64url");
 export function signIn(client: Client) {
   const state = base64url(randomBytes(32)), verifier = base64url(randomBytes(48));
   const url = `${SIGN_IN}?${new URLSearchParams({
-    client_id: client.id, redirect_uri: REDIRECT, response_type: "code", scope: SCOPES.join(" "), state,
+    client_id: client.id, redirect_uri: REDIRECT, response_type: "code", scope: [...SCOPES, WATCHING].join(" "), state,
     code_challenge: base64url(createHash("sha256").update(verifier).digest()), code_challenge_method: "S256",
     access_type: "offline", prompt: "consent select_account",
   })}`;
@@ -88,8 +97,8 @@ async function token(client: Client, fields: Record<string, string>) {
 export async function finishSignIn(client: Client, code: string, verifier: string) {
   const t = await token(client, { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: REDIRECT });
   const allowed = (t.scope ?? "").split(" ");
-  if (!t.refresh_token || !SCOPES.every((s) => allowed.includes(s))) throw new YouTubeError("rejected", "Both YouTube permissions are needed. Sign in again and leave both ticked.", "scopes");
-  return { access: t.access_token, refresh: t.refresh_token };
+  if (!t.refresh_token || !SCOPES.every((s) => allowed.includes(s))) throw new YouTubeError("rejected", "The permissions to upload and to view your account are needed. Sign in again and leave everything ticked.", "scopes");
+  return { access: t.access_token, refresh: t.refresh_token, watching: allowed.includes(WATCHING) };
 }
 
 export async function accessFrom(client: Client, refresh: string) {
@@ -103,6 +112,21 @@ export const revoke = (refresh: string) => call(`${OAUTH}/revoke`, { method: "PO
 export function youtube(access: string) {
   const headers = { Authorization: `Bearer ${access}` };
   const get = async (path: string, query: Record<string, string>) => (await call(`${API}/youtube/v3/${path}?${new URLSearchParams(query)}`, { headers })).body;
+
+  /** One report about one video, as rows of named numbers. Days are in Pacific time and end where YouTube's figures end. */
+  async function report(video: string, metrics: string[], from: number, to: number, dimensions?: string): Promise<Record<string, number>[]> {
+    const day = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(t);
+    const query = new URLSearchParams({ ids: "channel==MINE", startDate: day(from), endDate: day(to), metrics: metrics.join(","), filters: `video==${video}`, ...(dimensions && { dimensions }) });
+    try {
+      const { columnHeaders: names = [], rows = [] } = (await call(`${ANALYTICS}/v2/reports?${query}`, { headers })).body as { columnHeaders?: { name: string }[]; rows?: number[][] };
+      return rows.map((r) => Object.fromEntries(names.map((n, i) => [n.name, Number(r[i])])));
+    } catch (e) {
+      const why = e instanceof YouTubeError ? e.reason : "";
+      if (why === "accessNotConfigured" || why === "SERVICE_DISABLED") throw new YouTubeError("rejected", "YouTube Analytics API isn't turned on in your Google Cloud project. Turn it on and wait a few minutes.", why);
+      if (why === "insufficientPermissions" || why === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") throw new YouTubeError("rejected", "Google hasn't allowed the app to read how long people watch.", "scopes");
+      throw e;
+    }
+  }
 
   /** Asks how much of an upload arrived: a byte count, or the video's ID if YouTube has all of it. */
   async function received(session: string, size: number): Promise<number | string> {
@@ -148,6 +172,26 @@ export function youtube(access: string) {
       if (res.ok && typeof body?.id === "string") return body.id;
       if (res.status === 308 || res.ok) throw new YouTubeError("transient", "The upload stopped partway.");
       throw classify(res.status, body);
+    },
+    /** Public counts for up to 50 videos. One that was deleted is missing from the answer. */
+    async counts(ids: string[]): Promise<Map<string, Counts>> {
+      const items = (await get("videos", { part: "snippet,statistics,contentDetails", id: ids.join(","), maxResults: "50" })).items as
+        { id: string; snippet: { channelId: string }; statistics?: Record<string, string | undefined>; contentDetails?: { duration?: string } }[] | undefined;
+      const number = (n?: string) => (n === undefined ? null : Number(n));
+      return new Map(items?.map(({ id, snippet, statistics: n = {}, contentDetails }) => {
+        const [, h, m, s] = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(contentDetails?.duration ?? "") ?? [];
+        return [id, { channel: snippet.channelId, views: number(n.viewCount) ?? 0, likes: number(n.likeCount), comments: number(n.commentCount), seconds: +(h ?? 0) * 3600 + +(m ?? 0) * 60 + +(s ?? 0) }];
+      }));
+    },
+    /** Nothing means YouTube has no figures yet. */
+    async watching(video: string, from: number, to: number): Promise<Watching | null> {
+      const [r] = await report(video, ["engagedViews", "estimatedMinutesWatched", "averageViewDuration", "averageViewPercentage", "shares", "subscribersGained"], from, to);
+      return r?.averageViewPercentage ? { engaged: r.engagedViews, minutes: r.estimatedMinutesWatched, averageSeconds: r.averageViewDuration, averagePercent: r.averageViewPercentage, shares: r.shares, subscribers: r.subscribersGained } : null;
+    },
+    /** Empty while too few people have watched. */
+    async retention(video: string, from: number, to: number): Promise<Moment[]> {
+      const rows = await report(video, ["audienceWatchRatio", "relativeRetentionPerformance"], from, to, "elapsedVideoTimeRatio");
+      return rows.sort((a, b) => a.elapsedVideoTimeRatio - b.elapsedVideoTimeRatio).map((r) => ({ watching: r.audienceWatchRatio, rank: r.relativeRetentionPerformance }));
     },
     async state(id: string): Promise<VideoState | null> {
       const v = ((await get("videos", { part: "status", id })).items as { status: Record<string, string | undefined> }[] | undefined)?.[0]?.status;

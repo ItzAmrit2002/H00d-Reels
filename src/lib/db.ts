@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS service_keys (
   user_id TEXT NOT NULL REFERENCES users(id), service TEXT NOT NULL, key_enc TEXT NOT NULL, info TEXT NOT NULL DEFAULT '{}',
   checked_at INTEGER NOT NULL, PRIMARY KEY (user_id, service)
 );
+CREATE TABLE IF NOT EXISTS results_access (
+  user_id TEXT PRIMARY KEY REFERENCES users(id), allowed INTEGER NOT NULL DEFAULT 0, count_error TEXT, count_after INTEGER NOT NULL DEFAULT 0,
+  measure_error TEXT, measure_after INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS video_results (
+  schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), video_id TEXT NOT NULL,
+  views INTEGER, likes INTEGER, comments INTEGER, seconds INTEGER, counted_at INTEGER,
+  engaged INTEGER, minutes REAL, average_seconds REAL, average_percent REAL, shares INTEGER, subscribers INTEGER, curve TEXT, measured_at INTEGER,
+  gone INTEGER NOT NULL DEFAULT 0, count_after INTEGER NOT NULL DEFAULT 0, measure_after INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS worker_lock (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, beat_at INTEGER NOT NULL);
 `;
 
@@ -98,6 +108,14 @@ const ADDED = [
   ["scenes", "cast_id", "TEXT"], ["characters", "look", "TEXT"], ["reels", "reference", "TEXT"], ["reels", "left_out", "TEXT"],
   ["profiles", "picture_maker", "TEXT NOT NULL DEFAULT 'mac'"], ["profiles", "clips", "INTEGER NOT NULL DEFAULT 3"], ["profiles", "clip_quality", "TEXT NOT NULL DEFAULT 'standard'"],
   ["characters", "made_by", "TEXT"], ["scenes", "movement", "TEXT"], ["scenes", "animate", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "clip_file", "TEXT"], ["scenes", "clip_job", "TEXT"], ["scenes", "voice_take", "INTEGER NOT NULL DEFAULT 0"],
+  ["reels", "look", "TEXT"], ["reels", "voice_model", "TEXT NOT NULL DEFAULT 'eleven_v4'"], ["reels", "stability", "REAL NOT NULL DEFAULT 0.5"],
+  ["reels", "picture_maker", "TEXT"], ["reels", "clip_quality", "TEXT"], ["scenes", "delivery", "TEXT"],
+  ["profiles", "talking", "INTEGER NOT NULL DEFAULT 1"], ["profiles", "sounds", "INTEGER NOT NULL DEFAULT 1"],
+  ["reels", "talking", "INTEGER NOT NULL DEFAULT 0"], ["reels", "sounds", "INTEGER NOT NULL DEFAULT 0"], ["reels", "mood", "TEXT"],
+  ["profiles", "voice_only", "INTEGER NOT NULL DEFAULT 0"], ["reels", "voice_only", "INTEGER NOT NULL DEFAULT 0"],
+  ["profiles", "learn", "INTEGER NOT NULL DEFAULT 1"], ["profiles", "claude_model", "TEXT"], ["profiles", "idea_style", "TEXT NOT NULL DEFAULT 'pictures'"],
+  ["scenes", "shot", "TEXT"], ["scenes", "emotion", "TEXT"], ["scenes", "pose", "TEXT"], ["scenes", "staged", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "picture_ok", "INTEGER"],
+  ["scenes", "face_top", "REAL"], ["scenes", "face_bottom", "REAL"], ["scenes", "clip_voice", "TEXT"], ["scenes", "sound", "TEXT"],
   ["schedules", "title", "TEXT"], ["schedules", "visibility", "TEXT"], ["schedules", "for_kids", "INTEGER"],
 ] as const;
 
@@ -107,7 +125,11 @@ function open() {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
-  // Columns added after the first version. The app and the worker may both get here at once.
+  return db;
+}
+
+/** Columns added after the first version. The app and the worker may both get here at once. */
+function upgrade(db: Database.Database) {
   db.transaction(() => {
     for (const [table, column, type] of ADDED) {
       if (!(db.pragma(`table_info(${table})`) as { name: string }[]).some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
@@ -117,7 +139,8 @@ function open() {
 }
 
 const store = globalThis as unknown as { __studioDb?: Database.Database };
-export const db = (store.__studioDb ??= open());
+// Upgraded on every load, because in development new code can meet a database that is already open.
+export const db = upgrade(store.__studioDb ??= open());
 
 export const newId = () => randomUUID();
 

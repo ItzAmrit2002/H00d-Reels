@@ -26,7 +26,8 @@ const REASONS: Record<string, string> = {
 
 const log = (s: Schedule, step: string, ok: boolean, response: unknown) =>
   db.prepare("INSERT INTO publish_attempts VALUES (?,?,?,?,?,?)").run(newId(), s.id, `youtube ${step}`, ok ? 1 : 0, JSON.stringify(response).slice(0, 2000), Date.now());
-const wait = (s: Schedule, until: number) => db.prepare("UPDATE schedules SET next_attempt_at = ? WHERE id = ?").run(until, s.id);
+/** Does nothing if the user chose "Post now" in the meantime, which moves publish_at. */
+const wait = (s: Schedule, until: number) => db.prepare("UPDATE schedules SET next_attempt_at = ? WHERE id = ? AND publish_at = ?").run(until, s.id, s.publish_at);
 
 function fail(s: Schedule, message: string, unsure = false) {
   const text = unsure ? `${message} Check YouTube Studio before scheduling this again, because it may already be there.` : message;
@@ -45,10 +46,10 @@ function retry(s: Schedule, now: number, message: string, stage: Schedule["stage
     .run(stage, now + (delay ?? MINUTE * 3 ** s.attempts), message, s.id);
 }
 
-/** Moves on only if the user hasn't cancelled in the meantime. */
+/** Moves on only if the user hasn't cancelled or chosen "Post now" in the meantime. */
 const advance = (s: Schedule, stage: Schedule["stage"], session = s.container_id, video = s.media_id) =>
-  db.prepare("UPDATE schedules SET stage = ?, container_id = ?, media_id = ?, status = 'publishing', next_attempt_at = 0 WHERE id = ? AND status IN ('scheduled','publishing')")
-    .run(stage, session, video, s.id).changes === 1;
+  db.prepare("UPDATE schedules SET stage = ?, container_id = ?, media_id = ?, status = 'publishing', next_attempt_at = 0 WHERE id = ? AND publish_at = ? AND status IN ('scheduled','publishing')")
+    .run(stage, session, video, s.id, s.publish_at).changes === 1;
 
 const link = (id: string) => `https://www.youtube.com/shorts/${id}`;
 

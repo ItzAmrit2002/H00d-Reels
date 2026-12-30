@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { voiceAccount } from "./elevenlabs";
+import { canRead, speaks } from "./languages";
 
 const run = promisify(execFile);
 
 export interface Voice {
   /** What is saved: the macOS name, or "eleven:" and the voice's ID. */
   name: string; locale: string; label?: string; preview?: string | null;
+  /** For ElevenLabs voices: every language they were checked in, with samples. */
+  languages?: string[]; samples?: Record<string, string>;
 }
 export const isCloud = (voice: string) => voice.startsWith("eleven:");
 export const cloudId = (voice: string) => voice.slice(7);
@@ -41,7 +44,7 @@ export async function macSpeak(text: string, voice: string, wordsPerMinute: numb
 }
 
 export const cloudVoices = (u: string): Voice[] =>
-  (voiceAccount(u)?.info.voices ?? []).map((v) => ({ name: `eleven:${v.id}`, locale: v.locale, label: v.label, preview: v.preview }));
+  (voiceAccount(u)?.info.voices ?? []).map((v) => ({ name: `eleven:${v.id}`, locale: v.locale, label: v.label, preview: v.preview, languages: v.languages, samples: v.samples }));
 
 /** Every voice to choose from, ElevenLabs first. Voices in use stay listed even if ElevenLabs no longer has them. */
 export async function voicesFor(u: string, inUse: string[] = []): Promise<Voice[]> {
@@ -50,10 +53,17 @@ export async function voicesFor(u: string, inUse: string[] = []): Promise<Voice[
   return [...gone.map((name) => ({ name, locale: "en_ELEVEN", label: "Voice no longer available" })), ...all];
 }
 
-/** The voices Claude may cast: only ElevenLabs ones if there are any, because the others can't be used commercially. */
-export async function castingVoices(u: string): Promise<Voice[]> {
-  const cloud = cloudVoices(u);
-  return cloud.length ? cloud.slice(0, 60) : macVoices();
+/** The first ElevenLabs voices to consider, those that speak the language before the others. */
+export const cloudCast = (u: string, language: string | null) => {
+  const all = cloudVoices(u);
+  return [...all.filter((v) => speaks(v, language)), ...all.filter((v) => !speaks(v, language))].slice(0, 60);
+};
+/** The voices Claude may cast: only ElevenLabs ones if there are any, because the others can't be used commercially. `letters` is set if the script isn't in Latin letters, which most macOS voices can't read. */
+export async function castingVoices(u: string, language: string | null = null, letters: string | null = null): Promise<Voice[]> {
+  const cloud = cloudCast(u, language);
+  if (cloud.length) return cloud;
+  const mac = await macVoices(), able = mac.filter((v) => canRead(v, letters));
+  return able.length ? able : mac;
 }
 
 /** macOS may list "Samantha" as "Samantha (English (US))", so match the short name too, then fall back to US English. */

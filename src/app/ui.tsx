@@ -7,7 +7,7 @@ import { dropDraft, useHasDraft } from "./drafts";
 
 export function Nav({ due }: { due: number }) {
   const at = usePathname();
-  const items = [["/", "Reels"], ["/queue", "Queue"], ["/settings", "Settings"]] as const;
+  const items = [["/", "Reels"], ["/queue", "Queue"], ["/results", "Results"], ["/evals", "Evals"], ["/settings", "Settings"]] as const;
   const current = items.findIndex(([href]) => (href === "/" ? at === "/" || at.startsWith("/reels") || at === "/new" : at === href));
   return (
     <nav aria-label="Main" className="tabs">
@@ -58,7 +58,7 @@ export function useAction() {
   return { busy, error, run };
 }
 
-export interface Question { title: string; body: string; yes: string; no?: string }
+export interface Question { title: string; body: string; yes: string; no?: string; /** For things that can't be undone but don't delete anything. */ calm?: boolean }
 
 interface ActProps {
   action: () => Promise<Result>;
@@ -85,7 +85,7 @@ export function Act({ action, children, look = "", confirm, disabled, forget }: 
           <p id={`${id}b`}>{confirm.body}</p>
           <div className="row">
             <button type="button" onClick={() => sheet.current?.close()}>{confirm.no ?? "Cancel"}</button>
-            <button type="button" className="destructive" onClick={() => { sheet.current?.close(); go(); }}>{confirm.yes}</button>
+            <button type="button" className={confirm.calm ? "primary" : "destructive"} onClick={() => { sheet.current?.close(); go(); }}>{confirm.yes}</button>
           </div>
         </dialog>
       )}

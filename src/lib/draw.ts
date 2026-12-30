@@ -1,11 +1,12 @@
 import { createCanvas, type Canvas, type Image, type SKRSContext2D } from "@napi-rs/canvas";
+import { rightToLeft, tall } from "./languages";
 import type { Background, Layout, Motion } from "./types";
 
 export const W = 1080, H = 1920;
 /** Instagram covers the top, the bottom and the lower right of a Reel with its own controls. */
 export const SAFE = { left: 80, right: 940, top: 230, bottom: 1450 };
 const INK = "#0d0d12";
-const FONT = `"Arial Black", "Kohinoor Devanagari", "Kohinoor Bangla", "Arial Unicode MS", sans-serif`;
+const FONT = `"Arial Black", "Kohinoor Devanagari", "Kohinoor Bangla", "Kohinoor Gujarati", "Kohinoor Telugu", "Mukta Mahee", "Tamil Sangam MN", "Noto Sans Kannada", "Malayalam Sangam MN", "Noto Sans Oriya", "Geeza Pro", "Arial Unicode MS", sans-serif`;
 
 export interface Word { text: string; from: number; to: number }
 export interface Line { words: Word[]; from: number; to: number }
@@ -18,7 +19,7 @@ export const capitals = (text: string) => text.split(/(\s+)/).map((w, i, all) =>
 /** Spreads the words over the spoken audio by length, with extra time after punctuation. */
 export function timeWords(text: string, from: number, seconds: number): Line[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
-  const weight = (w: string) => [...w].length + 2 + (/[.!?…]["”']?$/.test(w) ? 5 : /[,;:]$/.test(w) ? 2.5 : 0);
+  const weight = (w: string) => [...w].length + 2 + (/[.!?…।॥۔؟]["”']?$/.test(w) ? 5 : /[,;:،؛]$/.test(w) ? 2.5 : 0);
   const total = words.reduce((s, w) => s + weight(w), 0);
   let at = from;
   return toLines(words.map((text) => { const to = at + (weight(text) / total) * seconds, w = { text, from: at, to }; at = to; return w; }));
@@ -32,11 +33,18 @@ export function toLines(words: Word[]): Line[] {
     if (line.length) lines.push({ words: line, from: line[0].from, to: line.at(-1)!.to });
     line = [];
   };
+  // A full stop with a space in front, common in Hindi, belongs to the word before it.
+  const joined: Word[] = [];
   for (const w of words) {
+    const last = joined.at(-1);
+    if (last && /^[.!?…।॥۔؟,;:،؛"”'’)]+$/.test(w.text)) joined[joined.length - 1] = { from: last.from, to: w.to, text: last.text + w.text };
+    else joined.push(w);
+  }
+  for (const w of joined) {
     const size = [...line.map((x) => x.text), w.text].join(" ").length;
     if (line.length >= 3 || size > 17) flush();
     line.push(w);
-    if (/[.!?…,;:]["”']?$/.test(w.text)) flush();
+    if (/[.!?…,;:।॥۔؟،؛]["”']?$/.test(w.text)) flush();
   }
   flush();
   return lines;
@@ -69,17 +77,34 @@ export function figure(img: Image): Canvas {
   return out;
 }
 
+/** Where the mouth of a cut-out is, as parts of its height: the only place where the two drawings differ. */
+export function mouthOf(closed: Canvas, open: Canvas): [top: number, bottom: number] | null {
+  const { width: w, height: h } = closed, a = closed.getContext("2d").getImageData(0, 0, w, h).data, b = open.getContext("2d").getImageData(0, 0, w, h).data;
+  const rows: number[] = [];
+  for (let y = 0; y < h; y += 4) {
+    let n = 0;
+    for (let i = y * w * 4; i < (y + 1) * w * 4; i += 16) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 60) n++;
+    if (n > 3) rows.push(y);
+  }
+  return rows.length ? [rows[0] / h, rows.at(-1)! / h] : null;
+}
+
+/** Moving clips get a gentler camera, and the picture grows around the face rather than its middle. */
+const CALM = 0.5, FOCUS = 0.42;
 /** The picture fills the frame, and a slow camera move keeps a still image alive. */
-function backdrop(c: SKRSContext2D, img: Image, motion: Motion, t: number) {
+function backdrop(c: SKRSContext2D, img: Image | Canvas, motion: Motion, t: number, strength = 1) {
   let zoom = 1.06 + Math.min(t * 0.02, 0.14), dx = 0, dy = 0;
   if (motion === "zoom") zoom = 1.04 + Math.min(t * 0.05, 0.3);
   else if (motion === "spin_in") zoom = 1.28 - Math.min(t * 0.045, 0.22);
   else if (motion === "slide") { zoom = 1.16; dx = 70 - Math.min(t * 26, 140); }
-  else if (motion === "shake") { zoom = 1.1; dx = 11 * Math.sin(t * 23); dy = 9 * Math.cos(t * 19); }
+  else if (motion === "shake") { const k = Math.exp(-t * 2.5); zoom = 1.1; dx = 26 * k * Math.sin(t * 41); dy = 20 * k * Math.cos(t * 37); }
   else if (motion === "float") { zoom = 1.12; dy = 40 - Math.min(t * 16, 80); }
+  zoom = 1 + (zoom - 1) * strength;
   const s = Math.max(W / img.width, H / img.height) * zoom, w = img.width * s, h = img.height * s;
+  // However the camera moves, the picture still covers the frame.
+  const inside = (at: number, room: number) => Math.min(0, Math.max(-room, at));
   c.imageSmoothingQuality = "high";
-  c.drawImage(img, (W - w) / 2 + dx, (H - h) / 2 + dy, w, h);
+  c.drawImage(img, inside((W - w) / 2 + dx * strength, w - W), inside((H - h) * FOCUS + dy * strength, h - H), w, h);
 }
 
 // Where the character stands on a picture: middle, ground line and height. The captions cross its body, never its face.
@@ -87,8 +112,14 @@ const STANDS: Record<Layout, [x: number, ground: number, size: number]> = {
   character_big: [520, 1690, 1020], side_by_side: [350, 1670, 860], prop_big: [735, 1650, 720], character_in_corner: [290, 1650, 720],
 };
 
-function stand(c: SKRSContext2D, face: Canvas, layout: Layout, talking: boolean, t: number, enter: number) {
-  const [x, ground, size] = STANDS[layout], s = Math.max(0.01, backOut(enter));
+/** Some characters have a low mouth. They stand a little higher, so the captions never cross it. */
+function standing(layout: Layout, mouth: FrameScene["mouth"]): [x: number, ground: number, size: number] {
+  const [x, ground, size] = STANDS[layout];
+  return [x, ground - (mouth ? Math.min(230, Math.max(0, ground - size + mouth[1] * size - (CAPTIONS - 100))) : 0), size];
+}
+
+function stand(c: SKRSContext2D, face: Canvas, s0: FrameScene, talking: boolean, t: number, enter: number) {
+  const [x, ground, size] = standing(s0.layout, s0.mouth), s = Math.max(0.01, backOut(enter));
   const hop = Math.abs(Math.sin(t * 6.2)) * (talking ? 0.022 : 0.008) * size, squash = 1 - 0.02 * (1 - Math.abs(Math.sin(t * 6.2)));
   c.save();
   c.translate(x, ground);
@@ -217,7 +248,7 @@ function label(c: SKRSContext2D, text: string, enter: number) {
   if (!text) return;
   const words = capitals(text).split(/\s+/);
   const rows = words.length > 2 ? [words.slice(0, Math.ceil(words.length / 2)).join(" "), words.slice(Math.ceil(words.length / 2)).join(" ")] : [words.join(" ")];
-  const size = Math.min(...rows.map((r) => fit(c, r, SAFE.right - SAFE.left, 112)));
+  const size = Math.min(...rows.map((r) => fit(c, r, SAFE.right - SAFE.left, 112))), step = size * (tall(text) ? 1.36 : 1.08);
   c.save();
   c.translate((SAFE.left + SAFE.right) / 2 + 30, SAFE.top + size * 0.6);
   c.rotate(-0.035);
@@ -225,7 +256,8 @@ function label(c: SKRSContext2D, text: string, enter: number) {
   c.font = `900 ${size}px ${FONT}`;
   c.textAlign = "center";
   c.textBaseline = "middle";
-  rows.forEach((r, i) => outlined(c, r, 0, i * size * 1.08, size, "#fff"));
+  c.direction = rightToLeft(text) ? "rtl" : "ltr";
+  rows.forEach((r, i) => outlined(c, r, 0, i * step, size, "#fff"));
   c.restore();
 }
 
@@ -234,7 +266,16 @@ export function captionSize(c: SKRSContext2D, line: Line): number {
   return fit(c, capitals(line.words.map((w) => w.text).join(" ")), SAFE.right - SAFE.left, 98);
 }
 
-function captions(c: SKRSContext2D, lines: Line[], t: number) {
+/** The usual middle of the captions. */
+const CAPTIONS = SAFE.bottom - 90;
+/** Captions leave the face of a character in the picture alone. If it reaches down to them, they move above it. */
+export function captionY(face: FrameScene["face"]): number {
+  if (!face) return CAPTIONS;
+  const top = face[0] * H - 110, bottom = face[1] * H + 100;
+  return bottom <= CAPTIONS || top >= CAPTIONS || top < 560 ? CAPTIONS : top;
+}
+
+function captions(c: SKRSContext2D, lines: Line[], t: number, y = CAPTIONS) {
   const line = lines.findLast((l) => t >= l.from);
   if (!line) return;
   const size = captionSize(c, line);
@@ -243,23 +284,31 @@ function captions(c: SKRSContext2D, lines: Line[], t: number) {
   c.textBaseline = "middle";
   const words = capitals(line.words.map((w) => w.text).join(" ")).split(" ");
   const gap = size * 0.42, widths = words.map((w) => c.measureText(w).width);
-  let x = (SAFE.left + SAFE.right) / 2 - (widths.reduce((a, b) => a + b, 0) + gap * (words.length - 1)) / 2;
-  const y = SAFE.bottom - 90, active = line.words.findLastIndex((w) => t >= w.from);
+  const all = widths.reduce((a, b) => a + b, 0) + gap * (words.length - 1), back = rightToLeft(line.words.map((w) => w.text).join(" "));
+  // Urdu starts on the right.
+  let x = (SAFE.left + SAFE.right) / 2 + (back ? all / 2 : -all / 2);
+  c.direction = back ? "rtl" : "ltr";
+  const active = line.words.findLastIndex((w) => t >= w.from);
   words.forEach((w, i) => {
+    if (back) x -= widths[i];
     const pulse = i === active ? 1 + 0.12 * Math.max(0, 1 - (t - line.words[i].from) / 0.14) : 1;
     c.save();
     c.translate(x + widths[i] / 2, y);
     c.scale(pulse, pulse);
     outlined(c, w, -widths[i] / 2, 0, size, i === active ? "#ffe100" : "#fff");
     c.restore();
-    x += widths[i] + gap;
+    x += back ? -gap : widths[i] + gap;
   });
 }
 
 export interface FrameScene {
   layout: Layout; motion: Motion; background: Background; color_a: string; color_b: string; label: string;
   /** One of these: a drawn prop on a pattern, a full-screen picture, or the current frame of a video clip. */
-  prop?: Canvas; picture?: Image; clip?: Canvas; closed: Canvas; open: Canvas; lines: Line[];
+  prop?: Canvas; picture?: Image; clip?: Canvas; closed?: Canvas; open?: Canvas; lines: Line[];
+  /** The character is already in the picture, or this is a cutaway. */
+  staged?: boolean;
+  /** Top and bottom, as parts of the height: the face in a staged picture, or the mouth of the cut-out. */
+  face?: [top: number, bottom: number] | null; mouth?: [top: number, bottom: number] | null;
 }
 
 /** `t` is seconds since the start of the scene. */
@@ -272,18 +321,18 @@ export function drawFrame(c: SKRSContext2D, s: FrameScene, t: number, talking: b
   c.translate(W / 2, H / 2);
   c.scale(punch, punch);
   c.translate(-W / 2, -H / 2);
-  if (s.clip) c.drawImage(s.clip, 0, 0, W, H);
+  if (s.clip) backdrop(c, s.clip, s.motion, t, CALM);
   else if (s.picture) backdrop(c, s.picture, s.motion, t);
   else background(c, s.background, s.color_a, s.color_b, t);
   c.restore();
   const face = talking ? s.open : s.closed;
   if (s.picture || s.clip) {
-    stand(c, face, s.layout, talking, t, enter(0, 0.28));
+    if (!s.staged && face) stand(c, face, s, talking, t, enter(0, 0.28));
     label(c, s.label, enter(0.05, 0.25));
-    captions(c, s.lines, t);
+    captions(c, s.lines, t, s.staged ? captionY(s.face) : CAPTIONS);
     return;
   }
-  const character = () => place(c, face, spot.character, spot.main === "character" ? s.motion : "bounce", spot.main === "character" ? 1 : 0.35, t, enter(0, 0.3));
+  const character = () => place(c, face!, spot.character, spot.main === "character" ? s.motion : "bounce", spot.main === "character" ? 1 : 0.35, t, enter(0, 0.3));
   const prop = () => place(c, s.prop!, spot.prop, spot.main === "prop" ? s.motion : "float", 1, t, enter(0.12, 0.32));
   if (spot.main === "character") { character(); prop(); } else { prop(); character(); }
   label(c, s.label, enter(0.05, 0.25));

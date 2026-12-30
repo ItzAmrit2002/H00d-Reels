@@ -38,6 +38,9 @@ export async function completeSignIn(u: string, state: string, code: string | nu
     client_secret_enc = excluded.client_secret_enc, channel_id = excluded.channel_id, channel_title = excluded.channel_title, token_enc = excluded.token_enc,
     status = 'connected', last_error = NULL, checked_at = excluded.checked_at`)
     .run(u, client.id, s.client_secret_enc, channel.id, channel.title, encrypt(t.refresh), Date.now());
+  db.prepare("INSERT INTO results_access (user_id, allowed) VALUES (?,?) ON CONFLICT (user_id) DO UPDATE SET allowed = excluded.allowed, count_error = NULL, count_after = 0, measure_error = NULL, measure_after = 0").run(u, t.watching ? 1 : 0);
+  // Another channel has other videos, and figures that were refused before may be allowed now.
+  db.prepare("UPDATE video_results SET count_after = 0, measure_after = 0 WHERE user_id = ?").run(u);
   return channel.title;
 }
 
@@ -54,12 +57,12 @@ export async function connect(a: YouTubeAccount) {
 }
 export const forgetPass = (a: YouTubeAccount) => passes.delete(a.token_enc);
 
-/** Deletes the saved sign-in and takes the access away at Google. Returns whether Google confirmed that. */
+/** Deletes the saved sign-in and everything read with it, and takes the access away at Google. Returns whether Google confirmed that. */
 export async function disconnectYouTube(u: string): Promise<boolean> {
   const a = getYouTube(u);
   db.prepare("DELETE FROM youtube_signins WHERE user_id = ?").run(u);
   if (!a) return true;
   const done = await revoke(decrypt(a.token_enc)).then(() => true, (e) => e instanceof YouTubeError && e.reason === "invalid_token");
-  db.prepare("DELETE FROM youtube_accounts WHERE user_id = ?").run(u);
+  for (const t of ["video_results", "results_access", "youtube_accounts"]) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(u);
   return done;
 }

@@ -9,5 +9,3 @@ export function proxy(req: NextRequest) {
   if (url.pathname === "/" && url.searchParams.has("state")) { url.pathname = "/api/youtube"; return NextResponse.rewrite(url); }
   return NextResponse.next();
 }
-// The proxy would hold a whole upload in memory, so that route calls refuse() itself.
-export const config = { matcher: "/((?!api/references$).*)" };

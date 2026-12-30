@@ -1,17 +1,19 @@
-import { createCanvas, loadImage, type Canvas } from "@napi-rs/canvas";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import ffmpegPath from "ffmpeg-static";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { makeBeat, pop, RATE } from "./audio";
-import { captionSize, drawFrame, figure, H, sticker, timeWords, toLines, W, type FrameScene } from "./draw";
+import { duck, fadeOut, fitMusic, level, makeBeat, pop, RATE, whoosh } from "./audio";
+import { captionSize, drawFrame, figure, H, mouthOf, sticker, timeWords, toLines, W, type FrameScene } from "./draw";
 import { openClip } from "./frames";
 import type { Take } from "./narrate";
 import { DATA_DIR, MEDIA_DIR } from "./paths";
 import { rasterize } from "./raster";
-import type { Character, Check, Reel, Scene } from "./types";
+import type { Sounds } from "./sound";
+import { stagingOf } from "./stage";
+import type { Character, Check, Mood, Reel, Scene } from "./types";
 
 const run = promisify(execFile);
 const FFMPEG = ffmpegPath as unknown as string;
@@ -27,36 +29,56 @@ const srtTime = (s: number) => {
 const frameCounts = (takes: Take[]) => takes.map(({ pcm }, i) => Math.ceil((pcm.length / RATE + (i === takes.length - 1 ? 0.6 : 0.2)) * FPS));
 export const sceneSeconds = (takes: Take[]) => frameCounts(takes).map((f) => f / FPS);
 
+/** Quiet stories get quiet cuts. */
+const CALM: (Mood | null)[] = ["warm", "sad", "mysterious"];
+/** Voice, music, effects and cuts in one track. */
+function mixSound(reel: Reel, takes: Take[], starts: number[], samples: number, sounds: Sounds): Float32Array {
+  const voice = new Float32Array(samples), rest = new Float32Array(samples);
+  takes.forEach(({ pcm }, i) => { const at = Math.round(starts[i] * RATE); pcm.forEach((x, k) => { if (at + k < samples) voice[at + k] += (x / 32768) * 0.85; }); });
+  if (reel.music) {
+    const music = sounds.music ? level(fitMusic(sounds.music, samples), 0.085) : makeBeat(samples, reel.id).map((x) => x * 0.15);
+    duck(music, voice, sounds.music ? 0.42 : 0.7);
+    fadeOut(music, 1.2);
+    music.forEach((x, i) => { rest[i] += x; });
+  }
+  starts.forEach((start, i) => {
+    const at = Math.round(start * RATE), effect = sounds.effects[i];
+    if (effect) {
+      const peak = effect.reduce((n, x) => Math.max(n, Math.abs(x)), 0), gain = peak > 1e-3 ? 0.34 / peak : 0;
+      effect.forEach((x, k) => { if (at + k < samples) rest[at + k] += x * gain; });
+    } else if (i && reel.style !== "pictures") pop(rest, at);
+    else if (i && !(reel.music && CALM.includes(reel.mood))) whoosh(rest, at);
+  });
+  return voice.map((x, i) => x + rest[i]);
+}
+
 /** Renders the Reel to an MP4 (plus an SRT caption file beside it) and checks the result against Instagram's limits. */
-export async function renderReel(reel: Reel, scenes: Scene[], characters: (Character | null)[], takes: Take[], extra: Check[], onProgress: (text: string) => void) {
+export async function renderReel(reel: Reel, scenes: Scene[], characters: (Character | null)[], takes: Take[], sounds: Sounds, extra: Check[], onProgress: (text: string) => void) {
   const tmp = await mkdtemp(path.join(DATA_DIR, "render-"));
   try {
     const voices = takes.map((t) => t.pcm), frames = frameCounts(takes);
     const totalFrames = frames.reduce((a, b) => a + b, 0), samples = (totalFrames / FPS) * RATE;
-    const mix = reel.music ? makeBeat(samples, reel.id).map((x) => x * 0.13) : new Float32Array(samples);
     const starts: number[] = [];
-    for (let i = 0, f = 0; i < scenes.length; f += frames[i++]) {
-      const at = (f / FPS) * RATE;
-      starts.push(f / FPS);
-      if (i) pop(mix, at);
-      voices[i].forEach((x, k) => { mix[at + k] += (x / 32768) * 0.85; });
-    }
-    const audio = Int16Array.from(mix, (x) => Math.max(-1, Math.min(1, x)) * 32767);
+    for (let i = 0, f = 0; i < scenes.length; f += frames[i++]) starts.push(f / FPS);
+    const audio = Int16Array.from(mixSound(reel, takes, starts, samples, sounds), (x) => Math.max(-1, Math.min(1, x)) * 32767);
     await writeFile(path.join(tmp, "audio.raw"), new Uint8Array(audio.buffer));
 
     onProgress("Preparing the pictures");
     const media = (f: string) => loadImage(path.join(MEDIA_DIR, f));
-    const faces = new Map<string | undefined, { closed: Canvas; open: Canvas }>();
-    for (const character of characters) {
-      if (faces.has(character?.id)) continue;
-      faces.set(character?.id, character ? { closed: figure(await media(character.closed_file!)), open: figure(await media(character.open_file!)) }
+    const pictures = reel.style === "pictures", staging = scenes.map((s) => (pictures ? stagingOf(false, s) : "front"));
+    const faces = new Map<string | undefined, Pick<FrameScene, "closed" | "open" | "mouth">>();
+    for (const [i, character] of characters.entries()) {
+      if (staging[i] !== "front" || faces.has(character?.id)) continue;
+      const cut = character && { closed: figure(await media(character.closed_file!)), open: figure(await media(character.open_file!)) };
+      faces.set(character?.id, cut ? { ...cut, mouth: mouthOf(cut.closed, cut.open) }
         : { closed: sticker(await rasterize(reel.character_svg!)), open: sticker(await rasterize(reel.character_talk_svg!)) });
     }
     const parts: FrameScene[] = [];
     for (const [i, s] of scenes.entries()) {
       parts.push({
         layout: s.layout, motion: s.motion, background: s.background, color_a: s.color_a, color_b: s.color_b, label: s.on_screen_text,
-        ...(characters[i] ? { picture: await media(s.picture_file!) } : { prop: sticker(await rasterize(s.prop_svg!)) }), ...faces.get(characters[i]?.id)!,
+        ...(pictures ? { picture: await media(s.picture_file!) } : { prop: sticker(await rasterize(s.prop_svg!)) }),
+        ...(staging[i] === "front" ? faces.get(characters[i]?.id)! : { staged: true, face: s.face_top !== null && s.face_bottom !== null ? [s.face_top, s.face_bottom] as [number, number] : null }),
         lines: takes[i].words ? toLines(takes[i].words!) : timeWords(s.narration, 0, voices[i].length / RATE),
       });
     }
@@ -79,7 +101,9 @@ export async function renderReel(reel: Reel, scenes: Scene[], characters: (Chara
     const done = once(ff, "close");
     let frame = 0;
     for (const [i, part] of parts.entries()) {
-      const moving = characters[i] && scenes[i].animate && scenes[i].clip_file ? openClip(path.join(MEDIA_DIR, scenes[i].clip_file!), frames[i] / FPS, FPS) : null;
+      const s = scenes[i], talks = staging[i] === "talk";
+      // Lips that move to another recording look worse than a still picture.
+      const moving = pictures && s.animate && s.clip_file && (!talks || s.clip_voice === takes[i].key) ? openClip(path.join(MEDIA_DIR, s.clip_file), frames[i] / FPS, FPS, talks ? takes[i].tempo : undefined) : null;
       try { for (let f = 0; f < frames[i] && ff.exitCode === null; f++, frame++) {
         const at = Math.floor((f / FPS) * RATE);
         let peak = 0;

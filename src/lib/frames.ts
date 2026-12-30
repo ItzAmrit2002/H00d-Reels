@@ -5,13 +5,13 @@ import { H, W } from "./draw";
 
 const FFMPEG = ffmpegPath as unknown as string;
 
-/** Reads a clip frame by frame, filling the Reel's frame and lasting the whole scene. */
-export function openClip(file: string, seconds: number, fps: number): { canvas: Canvas; next: () => Promise<boolean>; close: () => void } {
+/** Reads a clip frame by frame, filling the Reel's frame and lasting the whole scene. With a `speed` it stays in step with a recording. */
+export function openClip(file: string, seconds: number, fps: number, speed?: number): { canvas: Canvas; next: () => Promise<boolean>; close: () => void } {
   const d = /Duration: (\d+):(\d+):([\d.]+)/.exec(spawnSync(FFMPEG, ["-hide_banner", "-i", file], { encoding: "utf8" }).stderr);
   const length = d ? +d[1] * 3600 + +d[2] * 60 + +d[3] : 0;
   if (!length) throw new Error(`The clip ${file} can't be read.`);
   // Slower when the scene is longer than the clip, but never less than half speed. After that the last frame stays.
-  const slow = Math.min(2, Math.max(1, seconds / length));
+  const slow = speed ? 1 / speed : Math.min(2, Math.max(1, seconds / length));
   const child = spawn(FFMPEG, ["-v", "error", "-i", file, "-an", "-vf",
     `setpts=(PTS-STARTPTS)*${slow.toFixed(4)},scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H},fps=${fps}`,
     "-t", seconds.toFixed(3), "-f", "rawvideo", "-pix_fmt", "rgba", "-"], { stdio: ["ignore", "pipe", "ignore"] });

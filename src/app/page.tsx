@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { currentUserId, db } from "@/lib/db";
+import { pastResults } from "@/lib/results";
 import { getPosts, getProfile, lastJob } from "@/lib/studio";
 import { formatTime } from "@/lib/time";
 import type { Concept, Reel } from "@/lib/types";
@@ -26,11 +27,12 @@ export default function Home() {
           <h2 id="ideas">Ideas</h2>
           <div className="row"><Link className="button" href="/new">Use my own script</Link>{ready && <Act action={getIdeas} look="primary" disabled={thinking}>{ideas.length ? "Get 3 more" : "Get 3 ideas"}</Act>}</div>
         </div>
+        {ready && pastResults(u) && <p className="quiet small" style={{ marginBottom: "1rem" }}>Claude also looks at <Link href="/results">how your last Shorts did</Link>.</p>}
         {job?.status === "failed" && <p className="error" role="alert">{job.error}</p>}
         {ready && thinking && <div className="card" style={{ marginBottom: ideas.length ? "1rem" : 0 }}><Waiting>{job.progress || "Starting"}…</Waiting></div>}
         {!ready ? (
           <div className="card empty">
-            <p>{!profile.niche ? "Tell the app what your Reels are about" : "Add your Claude API key"}, and Claude will pitch ideas here.</p>
+            <p>{!profile.niche ? "Tell the app what your Reels are about" : "Add your Claude API key"}, and Claude will pitch ideas here.{!hasKey && " You can make Reels from your own script without it."}</p>
             <Link className="button primary" href={!profile.niche ? "/settings" : "/settings#claude"}>{!profile.niche ? "Describe your Reels" : "Add your key"}</Link>
           </div>
         ) : !ideas.length ? (

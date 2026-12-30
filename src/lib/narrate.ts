@@ -9,8 +9,10 @@ import { promisify } from "node:util";
 import { RATE, trim } from "./audio";
 import { spend } from "./budget";
 import type { Word } from "./draw";
-import { creditsLeft, refreshVoices, speak, voiceAccount, VOICE_MODEL, type Speech } from "./elevenlabs";
+import { creditRates, creditsLeft, refreshVoices, speak, voiceAccount, VOICE_MODELS, type Speech } from "./elevenlabs";
+import { db } from "./db";
 import { ShownError } from "./errors";
+import { canRead, codeFor, languageIn, languageName } from "./languages";
 import { DATA_DIR, MEDIA_DIR } from "./paths";
 import { getKey, pool } from "./services";
 import type { Check, Reel, Scene } from "./types";
@@ -19,16 +21,31 @@ import { cloudId, isCloud, MAC_LICENSE, MAC_WARNING, macSpeak, macVoices, matchV
 const run = promisify(execFile);
 const FFMPEG = ffmpegPath as unknown as string;
 
-export interface Take { pcm: Int16Array; words: Word[] | null }
+export interface Take {
+  /** As it's heard in the Reel, at the chosen speed. */
+  pcm: Int16Array; words: Word[] | null;
+  /** The same recording at its natural speed. Talking clips are made from it, so changing the speed later costs nothing. */
+  raw: Int16Array; tempo: number;
+  /** Names this recording. A talking clip made for another one doesn't fit. */
+  key: string;
+}
+/** The key of a scene's recording, known before it exists. */
+export const takeKey = (reel: Sound & Pick<Reel, "voice_rate">, s: Pick<Scene, "narration" | "voice_take" | "delivery">, voice: string) =>
+  (isCloud(voice) ? voiceFile(reel, s, voice) : `mac-${createHash("sha256").update(JSON.stringify([voice, s.narration, reel.voice_rate])).digest("hex").slice(0, 16)}`);
 
 /** Square brackets would be taken as acting directions, not as text. */
 const spoken = (text: string) => text.trim().replace(/[[\]]/g, " ");
+/** What ElevenLabs gets: the words, and how to say them. */
+const directed = (s: Pick<Scene, "narration" | "delivery">) => `${s.delivery ? `[${s.delivery}] ` : ""}${spoken(s.narration)}`;
+/** The language of the words, if their letters show it. The account's own language decides between Hindi and Marathi, for example. */
+export const languageOf = (u: string, text: string) => languageIn(text, codeFor((db.prepare("SELECT language AS l FROM profiles WHERE user_id = ?").get(u) as { l: string }).l));
+type Sound = Pick<Reel, "id" | "user_id" | "voice_model" | "stability">;
 /** The same words in the same voice always get the same file, so rendering again costs no credits. */
-export const voiceFile = (reelId: string, s: Pick<Scene, "narration" | "voice_take">, voice: string) =>
-  `${reelId}-voice-${createHash("sha256").update(JSON.stringify([VOICE_MODEL, voice, spoken(s.narration), s.voice_take])).digest("hex").slice(0, 16)}`;
-/** Characters that still have to be bought, one credit each. */
-export const creditsFor = (reelId: string, scenes: Scene[], voices: string[]) =>
-  scenes.reduce((n, s, i) => n + (isCloud(voices[i]) && !existsSync(path.join(MEDIA_DIR, `${voiceFile(reelId, s, voices[i])}.json`)) ? spoken(s.narration).length : 0), 0);
+export const voiceFile = (reel: Sound, s: Pick<Scene, "narration" | "voice_take" | "delivery">, voice: string) =>
+  `${reel.id}-voice-${createHash("sha256").update(JSON.stringify([reel.voice_model, voice, directed(s), s.voice_take, ...(reel.stability === 0.5 ? [] : [reel.stability]), ...[languageOf(reel.user_id, s.narration)].filter(Boolean)])).digest("hex").slice(0, 16)}`;
+/** Credits that still have to be spent. ElevenLabs doesn't say whether it counts tags, so they're included. */
+export const creditsFor = (reel: Sound, scenes: Scene[], voices: string[]) =>
+  Math.ceil(scenes.reduce((n, s, i) => n + (isCloud(voices[i]) && !existsSync(path.join(MEDIA_DIR, `${voiceFile(reel, s, voices[i])}.json`)) ? directed(s).length : 0), 0) * creditRates(reel.user_id)[reel.voice_model]);
 
 async function decode(file: string, tempo = 1): Promise<{ pcm: Int16Array; from: number }> {
   const { stdout } = await run(FFMPEG, ["-v", "error", "-i", file, ...(tempo === 1 ? [] : ["-af", `atempo=${tempo.toFixed(4)}`]), "-ac", "1", "-ar", String(RATE), "-f", "s16le", "-"], { encoding: "buffer", maxBuffer: 200e6 });
@@ -52,18 +69,25 @@ export function wordsFrom(text: string, s: Pick<Speech, "chars" | "from" | "to">
 
 export async function narrate(u: string, reel: Reel, scenes: Scene[], voices: string[], onProgress: (text: string) => void): Promise<{ takes: Take[]; license: Check; source: string; terms: string }> {
   onProgress("Recording the voiceover");
-  const media = (f: string) => path.join(MEDIA_DIR, f), files = scenes.map((s, i) => (isCloud(voices[i]) ? voiceFile(reel.id, s, voices[i]) : null));
+  const media = (f: string) => path.join(MEDIA_DIR, f), files = scenes.map((s, i) => (isCloud(voices[i]) ? voiceFile(reel, s, voices[i]) : null));
+  const installed = voices.every(isCloud) ? [] : await macVoices();
+  scenes.forEach((s, i) => {
+    const code = files[i] ? null : languageOf(u, s.narration), voice = code && installed.find((v) => v.name === matchVoice(installed, voices[i]));
+    if (!voice || canRead(voice, code)) return;
+    const able = installed.filter((v) => canRead(v, code)).map((v) => v.name.replace(/ \(.*$/, ""));
+    throw new ShownError(`The Mac voice ${voice.name.replace(/ \(.*$/, "")} can't read ${languageName(code!)}. ${able.length ? `Choose ${able.slice(0, 3).join(" or ")}, or an ElevenLabs voice.` : "Choose an ElevenLabs voice, or add a voice for it in System Settings, Accessibility, Spoken Content."}`);
+  });
   const missing = scenes.map((_, i) => i).filter((i) => files[i] && !existsSync(media(`${files[i]}.json`)));
 
   if (missing.length) {
-    const key = getKey(u, "elevenlabs"), need = creditsFor(reel.id, scenes, voices);
+    const key = getKey(u, "elevenlabs");
     // Asked first, so that a half-recorded Reel doesn't use up the last credits, and nothing runs into paid overage.
-    const left = creditsLeft(await refreshVoices(u));
+    const left = creditsLeft(await refreshVoices(u)), need = creditsFor(reel, scenes, voices);
     if (left !== null && need > left) throw new ShownError(`This voiceover needs ${need.toLocaleString("en")} ElevenLabs credits, but only ${left.toLocaleString("en")} are left this month.`);
     let made = 0;
     await pool(missing, 2, async (i) => {
-      const text = spoken(scenes[i].narration), said = await speak(key, cloudId(voices[i]), text, 1000 + scenes[i].voice_take);
-      spend(u, "voiceover", VOICE_MODEL, 0, text.length);
+      const text = directed(scenes[i]), said = await speak(key, cloudId(voices[i]), text, 1000 + scenes[i].voice_take, { model: reel.voice_model, stability: reel.stability, language: languageOf(u, scenes[i].narration) });
+      spend(u, "voiceover", reel.voice_model, 0, text.length);
       await writeFile(media(`${files[i]}.mp3`), said.mp3);
       // The JSON goes last: it marks the recording as complete.
       await writeFile(media(`${files[i]}.json`), JSON.stringify({ chars: said.chars, from: said.from, to: said.to }));
@@ -85,13 +109,12 @@ export async function narrate(u: string, reel: Reel, scenes: Scene[], voices: st
 
   const tmp = await mkdtemp(path.join(DATA_DIR, "voice-")), takes: Take[] = [];
   try {
-    const installed = voices.every(isCloud) ? [] : await macVoices();
     for (const [i, s] of scenes.entries()) {
       const aiff = path.join(tmp, `${i}.aiff`), tempo = pace.get(voices[i]) ?? 1;
       if (!files[i]) await macSpeak(s.narration, matchVoice(installed, voices[i]), reel.voice_rate, aiff);
-      const { pcm, from } = await decode(files[i] ? media(`${files[i]}.mp3`) : aiff, tempo);
+      const file = files[i] ? media(`${files[i]}.mp3`) : aiff, { pcm, from } = await decode(file, tempo);
       if (pcm.length < RATE / 5) throw new ShownError(`Scene ${i + 1} has no audible voiceover. Check its narration and the chosen voice.`);
-      takes.push({ pcm, words: speech[i] && wordsFrom(s.narration, speech[i]!, tempo, from / RATE, pcm.length / RATE) });
+      takes.push({ pcm, raw: tempo === 1 ? pcm : (await decode(file)).pcm, tempo, key: takeKey(reel, s, voices[i]), words: speech[i] && wordsFrom(s.narration, speech[i]!, tempo, from / RATE, pcm.length / RATE) });
     }
   } finally { await rm(tmp, { recursive: true, force: true }); }
   // Recordings of earlier wordings are no longer needed.
@@ -103,7 +126,7 @@ export async function narrate(u: string, reel: Reel, scenes: Scene[], voices: st
   const free = cloud && account?.plan === "free";
   const terms = [cloud && (free ? "ElevenLabs free plan: no commercial use" : "ElevenLabs paid plan: commercial use allowed"), mac && MAC_LICENSE].filter(Boolean).join(". ");
   return {
-    takes, terms, source: `${[cloud && "ElevenLabs v4", mac && "macOS"].filter(Boolean).join(" and ")}: ${names}`,
+    takes, terms, source: `${[cloud && `ElevenLabs (${VOICE_MODELS[reel.voice_model].name})`, mac && "macOS"].filter(Boolean).join(" and ")}: ${names}`,
     license: { name: "Voice license", level: "warning", ok: !mac && !free, detail: mac ? MAC_WARNING : free ? "ElevenLabs' free plan doesn't allow commercial use." : terms },
   };
 }

@@ -44,3 +44,11 @@ export function formatTime(utc: number, tz: string): string {
     timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
   }).format(utc);
 }
+
+export const formatDay = (utc: number, tz: string) => new Intl.DateTimeFormat("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric" }).format(utc);
+
+/** "just now", "5 minutes ago", "3 hours ago" or "2 days ago". */
+export function ago(utc: number, now = Date.now()): string {
+  const minutes = Math.floor((now - utc) / 60_000), say = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  return minutes < 1 ? "just now" : minutes < 60 ? say(minutes, "minute") : minutes < 48 * 60 ? say(Math.floor(minutes / 60), "hour") : say(Math.floor(minutes / 1440), "day");
+}

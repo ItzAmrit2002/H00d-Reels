@@ -1,4 +1,4 @@
-// One monthly limit for everything that is paid per use: Claude, Nano Banana 3 and Pruna.
+// One monthly limit for everything that is paid per use: Claude, Google and Pruna.
 import { db } from "./db";
 import { ShownError } from "./errors";
 
@@ -11,9 +11,9 @@ export function spentThisMonth(u: string): number {
 export function spentBy(u: string): { service: string; usd: number }[] {
   const now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
   const rows = db.prepare("SELECT model, SUM(cost_usd) AS usd FROM usage_events WHERE user_id = ? AND created_at >= ? GROUP BY model").all(u, start) as { model: string; usd: number }[];
-  const by = new Map([["Claude", 0], ["Nano Banana 3", 0], ["Pruna", 0]]);
+  const by = new Map([["Claude", 0], ["Google", 0], ["Pruna", 0]]);
   for (const r of rows) {
-    const name = /^gemini/.test(r.model) ? "Nano Banana 3" : /^p-video/.test(r.model) ? "Pruna" : /^eleven/.test(r.model) ? null : "Claude";
+    const name = /^(gemini|lyria)/.test(r.model) ? "Google" : /^p-video/.test(r.model) ? "Pruna" : /^eleven/.test(r.model) ? null : "Claude";
     if (name) by.set(name, by.get(name)! + r.usd);
   }
   return [...by].map(([service, usd]) => ({ service, usd }));
