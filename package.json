@@ -2,16 +2,20 @@
   "name": "faceless-reels-studio",
   "version": "0.1.0",
   "private": true,
+  "description": "Makes short vertical videos from ideas or scripts, and posts them to Instagram and YouTube Shorts.",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "scripts": {
     "dev": "node scripts/run.mjs dev",
     "build": "next build",
     "start": "node scripts/run.mjs start",
     "setup:pictures": "sh scripts/setup-pictures.sh",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "node --import tsx --test --test-reporter=spec \"tests/unit/*.test.ts\"",
+    "eval": "node --import tsx evals/run.ts",
+    "test:e2e": "node --import tsx --test --test-reporter=spec \"tests/e2e/*.test.ts\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

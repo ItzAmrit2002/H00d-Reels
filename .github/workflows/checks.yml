@@ -1,0 +1,44 @@
+name: Checks
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the checks that are still running.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+# The app runs on macOS only, so it is checked there. No job has keys, and the tests refuse to reach the internet.
+jobs:
+  code:
+    name: Types, tests and build
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  render:
+    name: Render whole Reels
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:e2e
