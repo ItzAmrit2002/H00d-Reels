@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { approve, cancelReel, cancelSchedule, deleteReel, markPosted, postNow, retryScript } from "@/app/actions";
 import { Status, statusOf } from "@/app/status";
 import { Icon } from "@/app/icons";
+import { VideoResults } from "@/app/results/video";
 import { Act, Copy, Refresh, SavedOnly, Working } from "@/app/ui";
 import { currentUserId, db } from "@/lib/db";
 import { limitOf, spentThisMonth } from "@/lib/budget";
@@ -12,6 +13,7 @@ import { codeFor } from "@/lib/languages";
 import { languageOf, takeKey } from "@/lib/narrate";
 import { pictureMaker } from "@/lib/pictures";
 import { CLIPS, TALKS } from "@/lib/pruna";
+import { accessOf, resultOf } from "@/lib/results";
 import { hasKey } from "@/lib/services";
 import { hasSong } from "@/lib/sound";
 import { needsClip, pictureSize, stagingOf } from "@/lib/stage";
@@ -90,6 +92,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
   const hurry = going.filter(canHurry), names = hurry.filter((x) => x.mode !== "manual").map((x) => (x.mode === "youtube" ? `YouTube Shorts (${x.visibility})` : "Instagram")).join(" and ");
   const sendNow = [names && `“${reel.title}” is sent to ${names} right away instead of at its scheduled time. It's usually live within a few minutes, and you can't take it back from this app.`,
     hurry.some((x) => x.mode === "manual") && "For Instagram, you get the video and caption to post by hand."].filter(Boolean).join(" ");
+  const result = posts.youtube && resultOf(u, posts.youtube.id);
   const places = <ul className="places">{going.map((x) => <Place key={x.id} s={x} />)}</ul>;
   const picker = <SchedulePicker key={`${can.instagram}${can.youtube}${channel}`} id={reel.id} title={reel.title} suggested={nextSlot(profile.post_time, timezone)} timezone={timezone} account={account?.username ?? null} channel={channel} open={can} />;
 
@@ -149,6 +152,7 @@ export default async function ReelPage({ params }: { params: Promise<{ id: strin
       </aside>
 
       <div className="body">
+        {result && <VideoResults v={result} allowed={!!accessOf(u)?.allowed} />}
         {locked && reel.status !== "published" && <p className="quiet" style={{ marginBottom: "1rem" }}>The script is locked so the post matches what you approved. {state === "due" ? "Skip this post" : "Cancel the schedule"} to change it.</p>}
         {scenes.length > 0 && (
           <Editor

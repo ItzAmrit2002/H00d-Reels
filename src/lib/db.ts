@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS service_keys (
   user_id TEXT NOT NULL REFERENCES users(id), service TEXT NOT NULL, key_enc TEXT NOT NULL, info TEXT NOT NULL DEFAULT '{}',
   checked_at INTEGER NOT NULL, PRIMARY KEY (user_id, service)
 );
+CREATE TABLE IF NOT EXISTS results_access (
+  user_id TEXT PRIMARY KEY REFERENCES users(id), allowed INTEGER NOT NULL DEFAULT 0, count_error TEXT, count_after INTEGER NOT NULL DEFAULT 0,
+  measure_error TEXT, measure_after INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS video_results (
+  schedule_id TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id), video_id TEXT NOT NULL,
+  views INTEGER, likes INTEGER, comments INTEGER, seconds INTEGER, counted_at INTEGER,
+  engaged INTEGER, minutes REAL, average_seconds REAL, average_percent REAL, shares INTEGER, subscribers INTEGER, curve TEXT, measured_at INTEGER,
+  gone INTEGER NOT NULL DEFAULT 0, count_after INTEGER NOT NULL DEFAULT 0, measure_after INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS worker_lock (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, beat_at INTEGER NOT NULL);
 `;
 
@@ -103,7 +113,7 @@ const ADDED = [
   ["profiles", "talking", "INTEGER NOT NULL DEFAULT 1"], ["profiles", "sounds", "INTEGER NOT NULL DEFAULT 1"],
   ["reels", "talking", "INTEGER NOT NULL DEFAULT 0"], ["reels", "sounds", "INTEGER NOT NULL DEFAULT 0"], ["reels", "mood", "TEXT"],
   ["profiles", "voice_only", "INTEGER NOT NULL DEFAULT 0"], ["reels", "voice_only", "INTEGER NOT NULL DEFAULT 0"],
-  ["profiles", "claude_model", "TEXT"], ["profiles", "idea_style", "TEXT NOT NULL DEFAULT 'pictures'"],
+  ["profiles", "learn", "INTEGER NOT NULL DEFAULT 1"], ["profiles", "claude_model", "TEXT"], ["profiles", "idea_style", "TEXT NOT NULL DEFAULT 'pictures'"],
   ["scenes", "shot", "TEXT"], ["scenes", "emotion", "TEXT"], ["scenes", "pose", "TEXT"], ["scenes", "staged", "INTEGER NOT NULL DEFAULT 0"], ["scenes", "picture_ok", "INTEGER"],
   ["scenes", "face_top", "REAL"], ["scenes", "face_bottom", "REAL"], ["scenes", "clip_voice", "TEXT"], ["scenes", "sound", "TEXT"],
   ["schedules", "title", "TEXT"], ["schedules", "visibility", "TEXT"], ["schedules", "for_kids", "INTEGER"],

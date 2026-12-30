@@ -21,7 +21,7 @@ export const metadata: Metadata = { title: "Settings" };
 /** What went wrong while signing in to YouTube. The callback only sends one of these words. */
 const SIGN_IN: Record<string, string> = {
   expired: "That sign-in took too long or was used already. Try again.", declined: "Google didn't give the app access. Sign in again and choose Continue.",
-  scopes: "Both YouTube permissions are needed. Sign in again and leave both ticked.",
+  scopes: "The permissions to upload and to view your account are needed. Sign in again and leave everything ticked.",
   youtubeSignupRequired: "This Google account has no YouTube channel yet. Create one on youtube.com, then sign in again.",
   accessNotConfigured: "YouTube Data API v3 isn't turned on in your Google Cloud project. Turn it on, wait a few minutes and sign in again.",
   invalid_client: "Google doesn't recognize this client ID and secret. Copy both again.", failed: "The sign-in didn't finish. Try again. The details are in the terminal window.",
@@ -128,12 +128,12 @@ export default async function Settings({ searchParams }: { searchParams: Promise
                 <ol className="steps">
                   <li>Open <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noreferrer">Google&apos;s setup page for personal apps</a>, signed in with the account that owns your channel. Choose <strong>Desktop app</strong>, accept the terms and continue.</li>
                   <li>Copy the client ID and secret into the fields below. Google shows the secret only once.</li>
-                  <li>In the same project, turn on <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer">YouTube Data API v3</a>. Then sign in below.</li>
+                  <li>In the same project, turn on <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer">YouTube Data API v3</a> and <a href="https://console.cloud.google.com/apis/library/youtubeanalytics.googleapis.com" target="_blank" rel="noreferrer">YouTube Analytics API</a>. The second one shows how long people watch. Then sign in below and leave everything ticked.</li>
                 </ol>
               </details>}
               <YouTubeForm saved={!!yt} />
-              <p className="quiet small">The app can upload videos and read your channel&apos;s name and upload status. It can&apos;t change or delete videos. Uploading is covered by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a> and <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google Privacy Policy</a>. You can remove access here or in your <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Google Account</a>.</p>
-              {yt && <Act action={removeYouTube} look="plain danger flush" confirm={{ title: "Disconnect YouTube?", body: "The saved sign-in and client are deleted, and Shorts scheduled to YouTube will fail. Videos already on YouTube stay there.", yes: "Disconnect" }}>Disconnect</Act>}
+              <p className="quiet small">The app can upload videos and read your channel&apos;s name, your videos&apos; upload status and their results. It can&apos;t change or delete videos. Uploading is covered by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noreferrer">YouTube Terms of Service</a> and <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">Google Privacy Policy</a>. You can remove access here or in your <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer">Google Account</a>.</p>
+              {yt && <Act action={removeYouTube} look="plain danger flush" confirm={{ title: "Disconnect YouTube?", body: "The saved sign-in and client are deleted, and Shorts scheduled to YouTube will fail. The results saved here are deleted too. Videos already on YouTube stay there.", yes: "Disconnect" }}>Disconnect</Act>}
             </div>
           </section>
           <section id="data" aria-labelledby="data-title">

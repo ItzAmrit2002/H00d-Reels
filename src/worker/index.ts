@@ -19,6 +19,7 @@ import { checkConnection, runSchedules } from "../lib/publish";
 import { checkYouTube, runYouTube } from "../lib/publish-youtube";
 import { coverFile, readYoutube } from "../lib/references";
 import { renderReel, sceneSeconds } from "../lib/render";
+import { checkResults, pastResults } from "../lib/results";
 import { hasKey, pool } from "../lib/services";
 import { makeSounds } from "../lib/sound";
 import { pictureSize, stagingOf } from "../lib/stage";
@@ -227,7 +228,7 @@ async function work(job: Job) {
     progress(job, "Claude is thinking up ideas");
     const used = db.prepare("SELECT title FROM concepts WHERE user_id = ? ORDER BY created_at DESC LIMIT 40").all(u) as { title: string }[];
     const active = getReferences(u).find((r) => r.active);
-    const ideas = await writeConcepts(profile, used.map((c) => c.title), active?.style ? JSON.parse(active.style) : null, !!profile.voice_only && ideaStyle(u) === "pictures");
+    const ideas = await writeConcepts(profile, used.map((c) => c.title), active?.style ? JSON.parse(active.style) : null, !!profile.voice_only && ideaStyle(u) === "pictures", pastResults(u));
     const add = db.prepare("INSERT INTO concepts (id, user_id, title, hook, premise, created_at) VALUES (?,?,?,?,?,?)");
     db.transaction(() => ideas.forEach((c) => add.run(newId(), u, c.title, c.hook, c.premise, Date.now())))();
     return;
@@ -247,7 +248,7 @@ async function work(job: Job) {
     const concept = db.prepare("SELECT * FROM concepts WHERE id = ? AND user_id = ?").get(input.conceptId, u) as Concept;
     // Someone who chose a free Mac voice keeps it, because an ElevenLabs one costs credits.
     const voices = isCloud(reel.voice) ? cloudCast(u, codeFor(profile.language)) : [];
-    const s = await writeScript(profile, concept, ideaLook(reel), styleOf(reel), voices);
+    const s = await writeScript(profile, concept, ideaLook(reel), styleOf(reel), voices, pastResults(u));
     const chosen = voices.find((v) => (v.label ?? v.name) === (s as { voice?: string }).voice)?.name ?? reel.voice;
     db.transaction(() => {
       db.prepare("UPDATE reels SET title = ?, character_brief = ?, caption = ?, hashtags = ?, voice = ?, mood = ? WHERE id = ?")
@@ -367,6 +368,14 @@ async function shorts() {
   }
 }
 
+/** Has its own line, so looking up views never holds back a post. */
+async function resultsLoop() {
+  for (;;) {
+    await checkResults().catch((e) => console.error("[worker] YouTube results:", e));
+    await sleep(5000);
+  }
+}
+
 /** New voices and the remaining credits show up in the app within a quarter of an hour. */
 async function voicesLoop() {
   for (;;) {
@@ -398,4 +407,4 @@ process.on("SIGTERM", release);
 process.on("SIGINT", release);
 
 console.log("[worker] ready");
-await Promise.all([jobs("IN"), jobs("NOT IN"), posts(), shorts(), voicesLoop()]);
+await Promise.all([jobs("IN"), jobs("NOT IN"), posts(), shorts(), voicesLoop(), resultsLoop()]);

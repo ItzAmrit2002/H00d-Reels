@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { currentUserId, db } from "@/lib/db";
+import { pastResults } from "@/lib/results";
 import { getPosts, getProfile, lastJob } from "@/lib/studio";
 import { formatTime } from "@/lib/time";
 import type { Concept, Reel } from "@/lib/types";
@@ -26,6 +27,7 @@ export default function Home() {
           <h2 id="ideas">Ideas</h2>
           <div className="row"><Link className="button" href="/new">Use my own script</Link>{ready && <Act action={getIdeas} look="primary" disabled={thinking}>{ideas.length ? "Get 3 more" : "Get 3 ideas"}</Act>}</div>
         </div>
+        {ready && pastResults(u) && <p className="quiet small" style={{ marginBottom: "1rem" }}>Claude also looks at <Link href="/results">how your last Shorts did</Link>.</p>}
         {job?.status === "failed" && <p className="error" role="alert">{job.error}</p>}
         {ready && thinking && <div className="card" style={{ marginBottom: ideas.length ? "1rem" : 0 }}><Waiting>{job.progress || "Starting"}…</Waiting></div>}
         {!ready ? (

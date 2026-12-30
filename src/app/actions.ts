@@ -22,6 +22,7 @@ import { youtubeId } from "@/lib/references";
 import * as studio from "@/lib/studio";
 import { DELIVERIES, type Delivery, type Places, type VoiceModel } from "@/lib/types";
 import { YouTubeError } from "@/lib/youtube";
+import { checkNow } from "@/lib/results";
 import { disconnectYouTube, startSignIn } from "@/lib/youtube-account";
 
 export interface Result { error?: string; ok?: string; go?: string }
@@ -227,6 +228,11 @@ export async function connectYouTube(_: Result, form: FormData): Promise<Result>
     return { go: startSignIn(u, { id, secret }) };
   });
 }
+
+/** To allow something new with the client that is already saved. */
+export const signInAgain = async () => attempt((u) => ({ go: startSignIn(u) }));
+export const checkResults = async () => attempt((u) => checkNow(u));
+export const learnFromResults = async (on: boolean) => attempt((u) => { db.prepare("UPDATE profiles SET learn = ? WHERE user_id = ?").run(on === true ? 1 : 0, u); });
 
 const GOOGLE_ACCESS = "You can also remove its access at myaccount.google.com/connections.";
 export const removeYouTube = async () => attempt(async (u) => {

@@ -312,12 +312,21 @@ Keep the language, and keep facts as they are. Never include or mention: ${p.exc
   return { script: out.script.trim(), changes: out.changes };
 }
 
-export async function writeConcepts(p: Profile, avoid: string[], style: VideoStyle | null, voiceOnly = false) {
+/** How earlier videos did, for Claude to learn from. `past` comes from results.ts and can be empty. */
+const pastText = (past: string, use: string) => past && `
+<past_results>
+Earlier videos on this channel, with YouTube's own figures. "Watched on average" is how much of the video a view lasted, and passes 100% when people watch again. The percentage before a line is how many were still watching when that line began.
+${past}
+</past_results>
+Treat this as evidence, not as rules. There are only a few videos, and the topic, the time of posting and chance matter too. Look for what the openings that held people have in common, and for the lines at which people left. ${use} Never mention these figures.
+`;
+
+export async function writeConcepts(p: Profile, avoid: string[], style: VideoStyle | null, voiceOnly = false, past = "") {
   const out = await ask(p.user_id, "concepts",
     z.object({ concepts: z.array(z.object({ title: z.string(), hook: z.string(), premise: z.string() })) }),
     RULES,
     `${profileText(p)}
-${styleText(style, voiceOnly)}
+${styleText(style, voiceOnly)}${pastText(past, "Let that shape the hooks and the choice of topics, without repeating an earlier video. Make one of the concepts something this channel hasn't tried, because these results can't show what is missing.")}
 Pitch exactly 3 video concepts that are clearly different from each other. The hook is the first spoken line and has to stop someone scrolling within two seconds. The premise is one or two sentences covering what the video shows and what the viewer is left with.${voiceOnly ? " Nobody is on screen in these videos: a voice tells the story over moving pictures of objects and places. Choose topics that can carry that." : ""}
 
 Already used, so don't repeat them:
@@ -331,7 +340,7 @@ ${avoid.map((t) => `- ${t}`).join("\n") || "- none yet"}`, "medium");
 /** What a new Reel from an idea is made of. `character` is a finished one to use. Without it, Claude designs a new one. */
 export type IdeaLook = { style: "drawn" } | ({ style: "pictures"; character: string | null } & Directing);
 /** With voices to choose from, Claude also picks the one that suits the character. */
-export async function writeScript(p: Profile, c: Concept, look: IdeaLook, style: VideoStyle | null, voices: Castable[] = []) {
+export async function writeScript(p: Profile, c: Concept, look: IdeaLook, style: VideoStyle | null, voices: Castable[] = [], past = "") {
   const words = Math.round(p.length_seconds * (p.voice_rate / 60) * 0.82);
   const base = { title: z.string(), caption: z.string().describe("Instagram caption, one to three short sentences, no hashtags"), hashtags };
   const voice: { voice?: z.ZodType<string> } = voices.length ? { voice: z.enum(voiceNames(voices) as [string, ...string[]]).describe("the voice from the list that fits whoever speaks") } : {};
@@ -343,7 +352,7 @@ Title: ${c.title}
 Hook: ${c.hook}
 Premise: ${c.premise}
 </concept>
-
+${pastText(past, "Let that shape the opening, the pace and where something new happens. The concept above stays as it is.")}
 Write the full video in 5 to 8 scenes, about ${words} spoken words in total. Open with the hook, add something new in every scene, and finish on a line that lands or loops back to the start. Use short spoken sentences.
 
 ${how}${voices.length ? `\n\nPick the voice that best suits whoever speaks, the topic and the tone, and speaks ${p.language}:\n${voiceList(voices)}` : ""}`, "high");
